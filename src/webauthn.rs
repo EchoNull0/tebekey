@@ -362,13 +362,64 @@ impl Provider {
             list.push_str("<li>No passkeys yet.</li>");
         }
         let has_totp = self.db.totp_secret(&user.id).ok().flatten().is_some();
+        let q = parse_form(&req.query).unwrap_or_default();
+        let say = |k: &str, class: &str| {
+            q.iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| format!("<p class=\"{class}\">{}</p>", html_escape(v)))
+                .unwrap_or_default()
+        };
+        let flash = format!("{}{}", say("msg", "ok"), say("err", "err"));
+        let post = |action: &str, fields: &str, button: &str| {
+            format!(
+                "<form method=\"post\" action=\"{action}\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">{fields}<button type=\"submit\">{button}</button></form>"
+            )
+        };
+        let pw = |name: &str, label: &str, auto: &str| {
+            format!(
+                "<input name=\"{name}\" type=\"password\" placeholder=\"{label}\" autocomplete=\"{auto}\" required>"
+            )
+        };
+        let totp_section = if has_totp {
+            post(
+                "/account/totp/disable",
+                &format!(
+                    "{}<input name=\"code\" placeholder=\"Current 6-digit code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" required>",
+                    pw("current", "Current password", "current-password")
+                ),
+                "Remove the authenticator app",
+            )
+        } else {
+            post(
+                "/account/totp/start",
+                &pw("current", "Current password", "current-password"),
+                "Set up an authenticator app",
+            )
+        };
+        let password_section = post(
+            "/account/password",
+            &format!(
+                "{}{}{}",
+                pw("current", "Current password", "current-password"),
+                pw(
+                    "new",
+                    "New password (at least 10 characters)",
+                    "new-password"
+                ),
+                pw("confirm", "New password again", "new-password")
+            ),
+            "Change password",
+        );
+        let signout_all = post("/account/signout-everywhere", "", "Sign out everywhere");
         let body = format!(
-            "<div id=\"account\" data-csrf=\"{csrf}\"><h1>{name}</h1><p>Signed in as {uname}. Second factor (authenticator app): {totp}.</p>\
+            "<div id=\"account\" data-csrf=\"{csrf}\"><h1>{name}</h1><p>Signed in as {uname}. Second factor (authenticator app): {totp}.</p>{flash}\
+             <h2>Password</h2>{password_section}\
+             <h2>Authenticator app</h2>{totp_section}\
              <h2>Passkeys</h2><ul>{list}</ul>\
              <input id=\"passkey-name\" placeholder=\"Name (e.g. laptop)\" maxlength=\"64\">\
              <input id=\"passkey-password\" type=\"password\" placeholder=\"Current password\" autocomplete=\"current-password\">\
              <button type=\"button\" id=\"passkey-register\">Add a passkey</button><p id=\"passkey-msg\" class=\"err\"></p>\
-             <p><a href=\"/logout\">Sign out</a></p></div><script src=\"/static/webauthn.js\" defer></script>",
+             <h2>Sessions</h2>{signout_all}<p><a href=\"/logout\">Sign out</a></p></div><script src=\"/static/webauthn.js\" defer></script>",
             name = html_escape(user.name.as_deref().unwrap_or(&user.username)),
             uname = html_escape(&user.username),
             totp = if has_totp { "on" } else { "off" },

@@ -235,3 +235,16 @@ fn schema_v6_data_opens_and_gets_the_audit_log() {
     assert_eq!(db.counts(0).unwrap().users, 1);
     assert_eq!(db.users_page("ali", 10, 0).unwrap().1, 1);
 }
+
+#[test]
+fn schema_v7_data_opens_and_gets_pending_totp() {
+    let path = old_file("v7", include_str!("fixtures/v7.sql"));
+    let db = Db::open(&path).unwrap();
+    // the audit rows written by the old version are still there
+    let (rows, total) = db.audit_page("login", 10, 0).unwrap();
+    assert_eq!((total, rows[0].who.as_str()), (1, "alice"));
+    // new in v8: a pending authenticator-app secret, which expires
+    db.set_totp_pending("u1", &[3u8; 20], 100).unwrap();
+    assert_eq!(db.totp_pending("u1", 50).unwrap().unwrap(), vec![3u8; 20]);
+    assert!(db.totp_pending("u1", 100).unwrap().is_none());
+}

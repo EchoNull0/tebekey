@@ -54,6 +54,9 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, event TEXT NOT NULL,
                              who TEXT NOT NULL, detail TEXT NOT NULL);
      CREATE INDEX audit_ts ON audit_log (ts);",
+    // 8: an authenticator-app secret waiting for its first valid code (self-service enrolment)
+    "CREATE TABLE totp_pending (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                                secret BLOB NOT NULL, expires INTEGER NOT NULL);",
 ];
 
 mod admin_ops;
@@ -245,10 +248,11 @@ impl Db {
         let mut c = self.c();
         let tx = c.transaction().map_err(e)?;
         let mut n = 0;
-        let jobs: [(&str, &str, &str, &str); 3] = [
+        let jobs: [(&str, &str, &str, &str); 4] = [
             ("signing_keys", "der", "kid", "signing_keys:der:"),
             ("saml_keys", "der", "id", "saml_signing:der:"),
             ("user_totp", "secret", "user_id", "user_totp:secret:"),
+            ("totp_pending", "secret", "user_id", "totp_pending:secret:"),
         ];
         for (table, col, idcol, prefix) in jobs {
             let rows: Vec<(String, Vec<u8>)> = {
@@ -1094,6 +1098,7 @@ impl Db {
             "refresh_tokens",
             "mfa_pending",
             "webauthn_challenges",
+            "totp_pending",
         ] {
             c.execute(&format!("DELETE FROM {t} WHERE expires <= ?1"), [now])
                 .map_err(e)?;

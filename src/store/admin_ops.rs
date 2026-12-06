@@ -448,4 +448,37 @@ impl Db {
             .map_err(e)?;
         Ok(true)
     }
+
+    // ---- authenticator-app enrolment by the user ----
+
+    pub fn set_totp_pending(&self, user_id: &str, secret: &[u8], expires: i64) -> Res<()> {
+        self.c()
+            .execute(
+                "INSERT OR REPLACE INTO totp_pending (user_id, secret, expires) VALUES (?1, ?2, ?3)",
+                params![user_id, self.seal(&format!("totp_pending:secret:{user_id}"), secret), expires],
+            )
+            .map_err(e)?;
+        Ok(())
+    }
+
+    pub fn totp_pending(&self, user_id: &str, now: i64) -> Res<Option<Vec<u8>>> {
+        let row: Option<Vec<u8>> = self
+            .c()
+            .query_row(
+                "SELECT secret FROM totp_pending WHERE user_id = ?1 AND expires > ?2",
+                params![user_id, now],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(e)?;
+        row.map(|s| self.open_secret(&format!("totp_pending:secret:{user_id}"), &s))
+            .transpose()
+    }
+
+    pub fn clear_totp_pending(&self, user_id: &str) -> Res<()> {
+        self.c()
+            .execute("DELETE FROM totp_pending WHERE user_id = ?1", [user_id])
+            .map_err(e)?;
+        Ok(())
+    }
 }
