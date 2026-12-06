@@ -7,7 +7,7 @@ usage: browser-test.py PATH-TO-TEBEKEY WORKDIR
 Needs playwright with chromium installed. The issuer is http://localhost:PORT
 because WebAuthn does not accept an IP address as the relying party id.
 """
-import base64, hashlib, os, re, shutil, subprocess, sys, time, urllib.parse, urllib.request
+import base64, hashlib, http.server, os, threading, re, shutil, subprocess, sys, time, urllib.parse, urllib.request
 
 from playwright.sync_api import sync_playwright
 
@@ -30,6 +30,23 @@ run(["client", "add", "spa", "--redirect", CB, "--public"])
 server = subprocess.Popen([binary, "serve", "--data", work, "--issuer", ISS, "--listen", f"127.0.0.1:{PORT}"],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 results = []
+landed = []
+
+
+class Callback(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        landed.append(self.path)
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, *a):
+        pass
+
+
+cb_server = http.server.ThreadingHTTPServer(("127.0.0.1", 18999), Callback)
+threading.Thread(target=cb_server.serve_forever, daemon=True).start()
 
 
 def check(name, cond):
@@ -79,8 +96,6 @@ try:
         q = urllib.parse.urlencode({"client_id": "spa", "redirect_uri": CB, "response_type": "code",
                                     "scope": "openid", "state": "s1", "nonce": "n1",
                                     "code_challenge": challenge, "code_challenge_method": "S256"})
-        landed = []
-        ctx.route("http://localhost:18999/**", lambda route, req: (landed.append(req.url), route.fulfill(status=200, body="ok")))
         page.goto(ISS + "/authorize?" + q)
         page.click("#passkey-login")
         page.wait_for_url(re.compile(r"localhost:18999/cb"), timeout=15000)
@@ -92,6 +107,7 @@ try:
         check("signed-out account page asks for sign-in", page.query_selector("input[name=password]") is not None)
         browser.close()
 finally:
+    cb_server.shutdown()
     server.terminate()
     server.wait()
 
