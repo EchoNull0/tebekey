@@ -70,7 +70,7 @@ try:
         src = template(name)
         if os.path.abspath(src) != os.path.abspath(os.path.join(cfg, name)):
             shutil.copy(src, os.path.join(cfg, name))
-    for d in ("ssp-tmp", "ssp-cache", "ssp-data"):
+    for d in ("ssp-tmp", "ssp-cache", "ssp-data", "ssp-sessions"):
         os.makedirs(os.path.join(work, d), exist_ok=True)
     work_abs = os.path.abspath(work)
     with open(os.path.join(cfg, "config.php"), "a") as f:
@@ -85,6 +85,7 @@ $config['store.type'] = 'phpsession';
 $config['tempdir'] = '{work_abs}/ssp-tmp';
 $config['cachedir'] = '{work_abs}/ssp-cache';
 $config['datadir'] = '{work_abs}/ssp-data';
+$config['session.phpsession.savepath'] = '{work_abs}/ssp-sessions';
 """)
     with open(os.path.join(cfg, "authsources.php"), "a") as f:
         for m in MODES:
