@@ -72,11 +72,15 @@ vulnerability, write to company@tebek.net.
    hand before then. `saml key prune` removes superseded keys afterwards.
 7. **RSA is a pure-Rust implementation** (`rsa` crate) whose own documentation
    warns about timing side channels; signing happens server-side only.
-8. **Not certified and not field-tested:** no OpenID conformance certification;
-   no testing against real SAML SP products or real browsers (only
-   protocol-level clients and a software authenticator).
-9. Sessions live 8 hours, access tokens 1 hour, refresh tokens 30 days sliding
-   (no absolute lifetime cap yet). Not configurable yet.
+8. **Not certified and not field-tested:** no OpenID conformance certification,
+   and no production deployments yet. CI signs in through real products
+   (SimpleSAMLphp, Shibboleth SP, mod_auth_mellon, oauth2-proxy, Grafana) and
+   registers and uses passkeys in Chromium with a virtual authenticator, but
+   that is not the same as years of use.
+9. Defaults: web sessions 8 hours, access and ID tokens 1 hour, refresh tokens
+   30 days idle, and a refresh chain ends 90 days after the sign-in however
+   often it is rotated. All four are set on `serve` (`--session-ttl`,
+   `--access-ttl`, `--refresh-ttl`, `--refresh-max-age`).
 
 ## Token introspection and revocation
 
