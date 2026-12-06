@@ -30,6 +30,9 @@ secret = re.search(r"client_secret: (\S+)", out).group(1)
 run(["client", "add", "spa", "--redirect", CB, "--public"])
 
 LPORT = 13899
+ACS = "http://127.0.0.1:9/acs"
+for name, sign in [("sp-assertion", "assertion"), ("sp-response", "response"), ("sp-both", "both")]:
+    run(["saml", "sp", "add", f"https://{name}.example.test/metadata", "--acs", ACS, "--sign", sign, "--name", name])
 run(["user", "add", "svc", "--name", "Directory Reader"], "service pass 1\n")
 run(["group", "add", "ldap-readers"]); run(["group", "member", "add", "ldap-readers", "svc"])
 server = subprocess.Popen([binary, "serve", "--data", work, "--issuer", ISS, "--listen", f"127.0.0.1:{PORT}",
@@ -163,6 +166,93 @@ try:
     got, more = raw(bytes([0x30, 0x84, 0x7f, 0xff, 0xff, 0xff]))
     check("a 2 GiB length claim is refused, not buffered", b"1.3.6.1.4.1.1466.20036" in got and more == b"")
     check("server still answers after abuse", Connection(srv, auto_bind=True).bound)
+
+    # --- SAML with independent verifiers (lxml c14n + cryptography, and signxml) ---
+    import base64, hashlib, zlib
+    from lxml import etree
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
+    from cryptography.hazmat.primitives.serialization import Encoding
+    DS = "{http://www.w3.org/2000/09/xmldsig#}"
+    SAML = "{urn:oasis:names:tc:SAML:2.0:assertion}"
+    SAMLP = "{urn:oasis:names:tc:SAML:2.0:protocol}"
+    md = etree.fromstring(requests.get(ISS + "/saml/metadata").content)
+    cert_der = base64.b64decode(md.find(".//" + DS + "X509Certificate").text)
+    cert = x509.load_der_x509_certificate(cert_der)
+    check("hand-built certificate parses (cryptography)", cert.subject.rfc4514_string().startswith("CN=Wicket SAML signing"))
+    cert.public_key().verify(cert.signature, cert.tbs_certificate_bytes, padding.PKCS1v15(), cert.signature_hash_algorithm)
+    check("certificate is validly self-signed with SHA-256", cert.signature_hash_algorithm.name == "sha256")
+    check("certificate key is RSA and currently valid", cert.public_key().key_size >= 2048 and cert.not_valid_before_utc.year == 2026)
+    check("IdP metadata: SSO locations", len(md.findall(".//{urn:oasis:names:tc:SAML:2.0:metadata}SingleSignOnService")) == 2)
+
+    def c14n(el):
+        return etree.tostring(el, method="c14n", exclusive=True, with_comments=False)
+
+    def verify_sig(sig):
+        signed_info = sig.find(DS + "SignedInfo")
+        ref = signed_info.find(DS + "Reference")
+        target = sig.getparent()
+        assert ref.get("URI") == "#" + target.get("ID"), "reference must point at the parent"
+        assert signed_info.find(DS + "CanonicalizationMethod").get("Algorithm") == "http://www.w3.org/2001/10/xml-exc-c14n#"
+        parent = target; idx = parent.index(sig); tail = sig.tail
+        parent.remove(sig)
+        digest = base64.b64encode(hashlib.sha256(c14n(target)).digest()).decode()
+        parent.insert(idx, sig); sig.tail = tail
+        if digest != ref.find(DS + "DigestValue").text:
+            return False
+        sv = base64.b64decode(sig.find(DS + "SignatureValue").text)
+        try:
+            cert.public_key().verify(sv, c14n(signed_info), padding.PKCS1v15(), hashes.SHA256())
+        except Exception:
+            return False
+        return True
+
+    def saml_login(sp_name, request_id, relay="rs-42", force=False):
+        entity = f"https://{sp_name}.example.test/metadata"
+        req = (f'<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" '
+               f'ID="{request_id}" Version="2.0" IssueInstant="2026-12-06T00:00:00Z" AssertionConsumerServiceURL="{ACS}"><saml:Issuer>{entity}</saml:Issuer></samlp:AuthnRequest>')
+        co = zlib.compressobj(wbits=-15)
+        deflated = co.compress(req.encode()) + co.flush()
+        q = urllib.parse.urlencode({"SAMLRequest": base64.b64encode(deflated).decode(), "RelayState": relay})
+        web = requests.Session()
+        page = web.get(f"{ISS}/saml/sso?{q}", allow_redirects=False)
+        assert page.status_code == 200 and 'name="password"' in page.text, page.text[:300]
+        fields = dict(re.findall(r'name="([^"]+)" value="([^"]*)"', page.text))
+        import html as htmlmod
+        fields = {k: htmlmod.unescape(v) for k, v in fields.items()}
+        fields.update({"username": "alice", "password": "correct horse"})
+        r = web.post(ISS + "/saml/sso", data=fields, allow_redirects=False)
+        assert r.status_code == 200, r.text[:300]
+        action = re.search(r'<form method="post" action="([^"]+)"', r.text).group(1)
+        resp_b64 = htmlmod.unescape(re.search(r'name="SAMLResponse" value="([^"]+)"', r.text).group(1))
+        relay_back = htmlmod.unescape(re.search(r'name="RelayState" value="([^"]*)"', r.text).group(1))
+        return etree.fromstring(base64.b64decode(resp_b64)), action, relay_back, entity
+
+    for sp_name, expect in [("sp-assertion", ["Assertion"]), ("sp-response", ["Response"]), ("sp-both", ["Assertion", "Response"])]:
+        root, action, relay_back, entity = saml_login(sp_name, "_ireq_" + sp_name)
+        sigs = root.findall(".//" + DS + "Signature")
+        owners = sorted(etree.QName(sg.getparent()).localname for sg in sigs)
+        check(f"{sp_name}: signed {'+'.join(expect)}", owners == sorted(expect))
+        check(f"{sp_name}: every signature verifies (lxml exclusive c14n + RSA-SHA256)", all(verify_sig(sg) for sg in sigs))
+        check(f"{sp_name}: RelayState and ACS preserved", relay_back == "rs-42" and action == ACS)
+        a = root.find(SAML + "Assertion")
+        check(f"{sp_name}: InResponseTo, audience, recipient", root.get("InResponseTo") == "_ireq_" + sp_name
+              and a.find(f".//{SAML}Audience").text == entity
+              and a.find(f".//{SAML}SubjectConfirmationData").get("Recipient") == ACS)
+        if sp_name == "sp-both":
+            # tampering after signing must be detected by both signatures
+            for el in root.iter(SAML + "AttributeValue"):
+                if el.text == "alice":
+                    el.text = "admin"
+            check("tampered assertion fails verification", not any(verify_sig(sg) for sg in root.findall(".//" + DS + "Signature")))
+
+    # one standards-library verification as well: signxml on the detached assertion
+    root, _, _, _ = saml_login("sp-assertion", "_ireq_signxml")
+    from signxml import XMLVerifier
+    assertion = root.find(SAML + "Assertion")
+    verified = XMLVerifier().verify(etree.tostring(assertion), x509_cert=cert.public_bytes(Encoding.PEM).decode(), expect_references=1)
+    check("signxml verifies the assertion", verified.signed_xml.get("ID") == assertion.get("ID"))
 finally:
     server.terminate()
     try:
