@@ -390,6 +390,7 @@ impl Provider {
             "<form method=\"get\" action=\"/admin/users\" class=\"row\"><input name=\"q\" value=\"{}\" placeholder=\"Search name, e-mail or display name\"><button>Search</button></form>\
              <table><tr><th>User</th><th>Name</th><th>E-mail</th><th></th></tr>{rows}</table>{}\
              <h2>New user</h2>{}\
+             <h2>Export and import</h2><p class=\"meta\">The export is a JSON file with every user, group memberships, custom attributes and <b>password hashes</b>: keep it private. An import skips users that already exist; it can hold passwords (<code>password</code>) or argon2 hashes (<code>password_hash</code>). Pasted text is limited to about 8 KB here; use <code>tebekey user import FILE</code> for more.</p>{}{}\
              <h2>Custom attributes visible over LDAP</h2><p class=\"meta\">One name per line, or <code>*</code> for all. None by default. LDAP has no per-client filter: a user sees these on their own entry, readers see them on everyone's.</p>{}",
             h(query),
             pager(
@@ -407,6 +408,14 @@ impl Provider {
                  <label>E-mail<input name=\"email\" type=\"email\"></label>\
                  <label>Initial password<input name=\"password\" type=\"password\" autocomplete=\"new-password\" required></label>",
                 "Create user",
+                false,
+            ),
+            form("/admin/users/export", csrf, "", "Download export", false),
+            form(
+                "/admin/users/import",
+                csrf,
+                "<label>Users JSON<textarea name=\"json\" rows=\"6\" placeholder='{\"users\": [{\"username\": \"carol\", \"password\": \"...\"}]}'></textarea></label>",
+                "Import",
                 false,
             ),
             form(
@@ -1306,6 +1315,40 @@ impl Provider {
                         ok(back_users, "User deleted.")
                     }
                     _ => bad(back_users, "No such user."),
+                }
+            }
+            "/users/export" => match crate::userio::export_users(db) {
+                Ok(doc) => {
+                    log("admin.user.export", "");
+                    let body = serde_json::to_string_pretty(&doc).unwrap_or_default();
+                    Done::Page(Response::new(200, "application/json", body).with_header(
+                        "content-disposition",
+                        "attachment; filename=\"tebekey-users.json\"".into(),
+                    ))
+                }
+                Err(e) => bad(back_users, &e),
+            },
+            "/users/import" => {
+                let doc: serde_json::Value = match serde_json::from_str(get(f, "json")) {
+                    Ok(d) => d,
+                    Err(e) => return bad(back_users, &format!("That is not JSON: {e}")),
+                };
+                match crate::userio::import_users(db, &doc) {
+                    Ok(r) => {
+                        log(
+                            "admin.user.import",
+                            &format!("added={} skipped={}", r.added, r.skipped.len()),
+                        );
+                        let mut msg =
+                            format!("{} user(s) imported, {} skipped.", r.added, r.skipped.len());
+                        if !r.skipped.is_empty() {
+                            let shown: Vec<&str> =
+                                r.skipped.iter().take(5).map(String::as_str).collect();
+                            msg.push_str(&format!(" Skipped {}", shown.join("; ")));
+                        }
+                        ok(back_users, &msg)
+                    }
+                    Err(e) => bad(back_users, &e),
                 }
             }
             // -- groups --

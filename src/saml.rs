@@ -705,8 +705,12 @@ fn build_assertion(p: &AssertionParams<'_>) -> String {
     for (name, values) in p.attrs {
         attributes.push_str(&format!("<saml:Attribute Name=\"{}\" NameFormat=\"urn:oasis:names:tc:SAML:2.0:attrname-format:basic\">", attr(name)));
         let xsd = match p.attr_types.get(*name).map(String::as_str) {
-            Some("int") => " xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"xs:integer\"",
-            Some("bool") => " xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"xs:boolean\"",
+            Some("int") => {
+                " xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"xs:integer\""
+            }
+            Some("bool") => {
+                " xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"xs:boolean\""
+            }
             _ => "",
         };
         for v in values {

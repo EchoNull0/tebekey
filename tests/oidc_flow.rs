@@ -1131,9 +1131,18 @@ fn typed_attributes_become_json_numbers_and_booleans() {
     p.db.set_attr_type("admin", "bool").unwrap();
     p.db.set_attr_type("ids", "int").unwrap();
     // later values are checked against the type
-    assert!(p.db.set_user_attr("alice", "level", &["07".into()]).is_err());
-    assert!(p.db.set_user_attr("alice", "level", &["+7".into()]).is_err());
-    assert!(p.db.set_user_attr("alice", "admin", &["yes".into()]).is_err());
+    assert!(
+        p.db.set_user_attr("alice", "level", &["07".into()])
+            .is_err()
+    );
+    assert!(
+        p.db.set_user_attr("alice", "level", &["+7".into()])
+            .is_err()
+    );
+    assert!(
+        p.db.set_user_attr("alice", "admin", &["yes".into()])
+            .is_err()
+    );
     p.db.set_release_list(
         "oidc",
         "web",

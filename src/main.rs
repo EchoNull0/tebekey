@@ -380,48 +380,9 @@ fn main() {
                     }
                 }
                 "export" => {
-                    let db = open_db(&o);
-                    let users = db.list_users().unwrap_or_else(|e| die(&e));
-                    let groups = db.list_groups().unwrap_or_else(|e| die(&e));
-                    let list: Vec<serde_json::Value> = users
-                        .iter()
-                        .map(|u| {
-                            let g: Vec<&str> = groups
-                                .iter()
-                                .filter(|(_, ids)| ids.contains(&u.id))
-                                .map(|(n, _)| n.as_str())
-                                .collect();
-                            serde_json::json!({
-                                "username": u.username, "password_hash": u.password_hash,
-                                "email": u.email, "name": u.name, "disabled": u.disabled, "groups": g,
-                            })
-                        })
-                        .collect();
-                    let all: Vec<&str> = groups.iter().map(|(n, _)| n.as_str()).collect();
-                    let attrs = db.all_user_attrs().unwrap_or_else(|e| die(&e));
-                    let list: Vec<serde_json::Value> = list
-                        .into_iter()
-                        .zip(users.iter())
-                        .map(|(mut v, u)| {
-                            let m: serde_json::Map<String, serde_json::Value> = attrs
-                                .get(&u.id)
-                                .into_iter()
-                                .flatten()
-                                .map(|(n, vals)| (n.clone(), serde_json::json!(vals)))
-                                .collect();
-                            if !m.is_empty() {
-                                v["attributes"] = serde_json::Value::Object(m);
-                            }
-                            v
-                        })
-                        .collect();
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(
-                            &serde_json::json!({"users": list, "groups": all})
-                        )
-                        .unwrap()
-                    );
+                    let doc =
+                        tebekey::userio::export_users(&open_db(&o)).unwrap_or_else(|e| die(&e));
+                    println!("{}", serde_json::to_string_pretty(&doc).unwrap());
                 }
                 "import" => {
                     let file = need();
@@ -429,99 +390,12 @@ fn main() {
                         .unwrap_or_else(|e| die(&format!("cannot read {file}: {e}")));
                     let doc: serde_json::Value = serde_json::from_str(&text)
                         .unwrap_or_else(|e| die(&format!("{file}: not JSON: {e}")));
-                    let users = doc
-                        .get("users")
-                        .and_then(|v| v.as_array())
-                        .unwrap_or_else(|| die("expected {\"users\": [...]}"));
-                    // check everything first so a typo does not leave a half-done import
-                    let mut plan = vec![];
-                    for (i, u) in users.iter().enumerate() {
-                        let str_of = |k: &str| u.get(k).and_then(|v| v.as_str());
-                        let Some(name) = str_of("username") else {
-                            die(&format!("user #{i}: username is missing"))
-                        };
-                        let hash = match (str_of("password"), str_of("password_hash")) {
-                            (Some(p), None) if !p.is_empty() => {
-                                auth::hash_password(p).unwrap_or_else(|e| die(&e))
-                            }
-                            (None, Some(h)) if auth::is_argon2_hash(h) => h.to_string(),
-                            _ => die(&format!(
-                                "{name}: give exactly one of `password` or `password_hash` (an argon2 hash; other schemes cannot be verified)"
-                            )),
-                        };
-                        let groups: Vec<String> = u
-                            .get("groups")
-                            .and_then(|v| v.as_array())
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(|g| g.as_str().map(String::from))
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        let mut attrs: Vec<(String, Vec<String>)> = vec![];
-                        if let Some(m) = u.get("attributes").and_then(|v| v.as_object()) {
-                            for (an, av) in m {
-                                let vals: Vec<String> = av
-                                    .as_array()
-                                    .map(|a| {
-                                        a.iter()
-                                            .filter_map(|x| x.as_str().map(String::from))
-                                            .collect()
-                                    })
-                                    .unwrap_or_default();
-                                if !tebekey::store::valid_attr_name(an) || vals.is_empty() {
-                                    die(&format!(
-                                        "{name}: bad attribute {an:?} (a name that is not reserved, and a list of strings)"
-                                    ));
-                                }
-                                attrs.push((an.clone(), vals));
-                            }
-                        }
-                        plan.push((
-                            name.to_string(),
-                            hash,
-                            str_of("email").map(String::from),
-                            str_of("name").map(String::from),
-                            u.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false),
-                            groups,
-                            attrs,
-                        ));
+                    let r = tebekey::userio::import_users(&open_db(&o), &doc)
+                        .unwrap_or_else(|e| die(&e));
+                    for s in &r.skipped {
+                        eprintln!("skipped {s}");
                     }
-                    let db = open_db(&o);
-                    let (mut added, mut skipped) = (0, 0);
-                    for (name, hash, email, full, disabled, groups, attrs) in plan {
-                        let id = random_token()[..22].to_string();
-                        if db
-                            .create_user(
-                                &id,
-                                &name,
-                                &hash,
-                                email.as_deref(),
-                                full.as_deref(),
-                                now(),
-                            )
-                            .is_err()
-                        {
-                            eprintln!("skipped {name}: already exists or invalid");
-                            skipped += 1;
-                            continue;
-                        }
-                        if disabled {
-                            let _ = db.set_disabled(&name, true);
-                        }
-                        for g in groups {
-                            if !db.group_exists(&g).unwrap_or(false) {
-                                let _ = db.create_group(&g, now());
-                            }
-                            db.add_member(&g, &name).unwrap_or_else(|e| die(&e));
-                        }
-                        for (an, av) in attrs {
-                            db.set_user_attr(&name, &an, &av)
-                                .unwrap_or_else(|e| die(&e));
-                        }
-                        added += 1;
-                    }
-                    println!("{added} user(s) imported, {skipped} skipped");
+                    println!("{} user(s) imported, {} skipped", r.added, r.skipped.len());
                 }
                 "list" => {
                     for u in open_db(&o).list_users().unwrap_or_else(|e| die(&e)) {

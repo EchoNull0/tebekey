@@ -946,3 +946,54 @@ fn custom_attributes_and_their_release_from_the_ui() {
     );
     assert!(p.db.user_attrs(&alice.id).unwrap().is_empty());
 }
+
+#[test]
+fn users_can_be_exported_and_imported_from_the_web() {
+    let p = setup();
+    let s = sign_in(&p, "alice");
+    assert!(body(&s.get(&p, "/admin/users", "")).contains("Download export"));
+    let r = s.post(&p, "/admin/users/export", &[]);
+    assert_eq!(r.status, 200);
+    assert!(
+        r.headers
+            .iter()
+            .any(|(k, v)| k == "content-disposition" && v.contains("attachment"))
+    );
+    let doc: serde_json::Value = serde_json::from_str(&body(&r)).unwrap();
+    assert!(
+        doc["users"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["username"] == "alice" && u["password_hash"].as_str().is_some())
+    );
+    // import: new user created (with groups and attributes), existing one skipped
+    let json = r#"{"users":[
+        {"username":"carol","password":"a long enough password","groups":["staff"],"attributes":{"team":["red"]}},
+        {"username":"alice","password":"another long password"}]}"#;
+    let r = s.post(&p, "/admin/users/import", &[("json", json)]);
+    assert_eq!(r.status, 303, "{}", body(&r));
+    assert!(location(&r).contains("msg="), "{}", location(&r));
+    assert!(p.db.user_by_name("carol").unwrap().is_some());
+    let carol = p.db.user_by_name("carol").unwrap().unwrap();
+    assert_eq!(
+        p.db.user_attrs(&carol.id).unwrap(),
+        vec![("team".to_string(), vec!["red".to_string()])]
+    );
+    // bad input changes nothing
+    for bad in ["not json", r#"{"users":[{"username":"dave"}]}"#] {
+        let r = s.post(&p, "/admin/users/import", &[("json", bad)]);
+        assert!(location(&r).contains("err="), "{}", location(&r));
+    }
+    assert!(p.db.user_by_name("dave").unwrap().is_none());
+    // the audit log records both
+    let log: Vec<String> =
+        p.db.audit_page("", 50, 0)
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|e| e.event)
+            .collect();
+    assert!(log.iter().any(|e| e == "admin.user.export"));
+    assert!(log.iter().any(|e| e == "admin.user.import"));
+}

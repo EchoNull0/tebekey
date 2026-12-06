@@ -12,6 +12,7 @@ pub mod saml;
 pub mod server;
 pub mod store;
 pub mod totp;
+pub mod userio;
 pub mod util;
 pub mod vault;
 pub mod webauthn;
