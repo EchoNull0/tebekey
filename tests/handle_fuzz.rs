@@ -27,6 +27,8 @@ const PATHS: &[&str] = &[
     "/",
     "/authorize",
     "/token",
+    "/revoke",
+    "/introspect",
     "/userinfo",
     "/logout",
     "/account",
@@ -265,8 +267,8 @@ fn random_requests_never_panic_or_crash_the_server() {
         };
         let cookie = match r.below(4) {
             0 => String::new(),
-            1 => format!("wk_session=admin-session; wk_csrf=tok"),
-            2 => format!("wk_session=bob-session; wk_csrf=tok"),
+            1 => "wk_session=admin-session; wk_csrf=tok".to_string(),
+            2 => "wk_session=bob-session; wk_csrf=tok".to_string(),
             _ => raw_junk(&mut r),
         };
         if cookie.contains("tok") && r.below(3) != 0 {
