@@ -38,6 +38,7 @@ What to know:
   addresses for local development.
 * ID tokens are signed with RS256. Verify `iss`, `aud`, `exp`; the `sub` is a
   stable opaque id, not the user name (use `preferred_username` for that).
+* Claims in `/userinfo`: `sub`, `preferred_username` and `name` (scope `profile`), `email` and `email_verified` (scope `email`), `groups`. `email_verified` is always `true`: Tebekey does not send verification mails, it vouches for the address the administrator entered. Clients that require verified e-mail addresses (oauth2-proxy's default) work without special flags.
 * Resource servers can validate opaque access tokens at `/introspect` with
   their own confidential client credentials.
 

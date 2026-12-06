@@ -908,6 +908,7 @@ fn introspection_reports_live_tokens_only() {
     assert_eq!(a["client_id"], "web");
     assert_eq!(a["username"], "alice");
     assert_eq!(a["email"], "a@example.test");
+    assert_eq!(a["email_verified"], true);
     assert_eq!(a["token_type"], "Bearer");
     assert_eq!(a["iss"], ISS);
     assert!(a["exp"].as_i64().unwrap() > 0);

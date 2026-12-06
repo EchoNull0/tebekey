@@ -79,7 +79,7 @@ try:
         f"--redirect-url={PROXY}/oauth2/callback", f"--upstream=http://127.0.0.1:{UP_PORT}",
         f"--http-address=127.0.0.1:{PROXY_PORT}", f"--cookie-secret={cookie_secret}", "--cookie-secure=false",
         "--email-domain=*", "--code-challenge-method=S256", "--skip-provider-button=true",
-        "--insecure-oidc-allow-unverified-email=true", "--scope=openid profile email groups",
+        "--scope=openid profile email groups",
         "--oidc-groups-claim=groups", "--pass-user-headers=true", "--pass-access-token=true",
     ], stdout=log, stderr=subprocess.STDOUT)
     wait_for(PROXY + "/ping")

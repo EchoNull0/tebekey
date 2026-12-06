@@ -404,7 +404,7 @@ impl Provider {
                 "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
                 "code_challenge_methods_supported": ["S256"],
                 "claims_supported": ["sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "at_hash",
-                                     "name", "preferred_username", "email", "groups"],
+                                     "name", "preferred_username", "email", "email_verified", "groups"],
                 "authorization_response_iss_parameter_supported": true,
             }),
         )
@@ -1003,6 +1003,8 @@ impl Provider {
             && let Some(m) = &user.email
         {
             out["email"] = json!(m);
+            // addresses are entered by an administrator, who vouches for them
+            out["email_verified"] = json!(true);
         }
         if scopes.contains(&"groups") {
             out["groups"] = json!(self.db.groups_of(&user.id).unwrap_or_default());
@@ -1310,6 +1312,8 @@ impl Provider {
             && let Some(m) = &user.email
         {
             out["email"] = json!(m);
+            // addresses are entered by an administrator, who vouches for them
+            out["email_verified"] = json!(true);
         }
         if scopes.contains(&"groups") {
             out["groups"] = json!(self.db.groups_of(&user.id).unwrap_or_default());
