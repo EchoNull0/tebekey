@@ -54,7 +54,7 @@ impl Provider {
     }
 
     /// Re-asks for the password; wrong ones count toward the lockout.
-    fn reauthenticate(&self, user: &User, password: &str) -> bool {
+    pub(crate) fn reauthenticate(&self, user: &User, password: &str) -> bool {
         let now = self.now();
         if self.locked_out(&user.username, now) {
             self.audit("login.locked", &user.username, "account page");

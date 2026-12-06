@@ -1038,6 +1038,17 @@ impl Db {
             > 0)
     }
 
+    /// Records that the user proved who they are again just now.
+    pub fn touch_session_auth(&self, hash: &str, now: i64) -> Res<()> {
+        self.c()
+            .execute(
+                "UPDATE sessions SET auth_time = ?1 WHERE hash = ?2",
+                params![now, hash],
+            )
+            .map_err(e)?;
+        Ok(())
+    }
+
     pub fn delete_session(&self, hash: &str) -> Res<()> {
         self.c()
             .execute("DELETE FROM sessions WHERE hash = ?1", [hash])

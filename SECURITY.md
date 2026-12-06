@@ -51,7 +51,9 @@ vulnerability, write to company@tebek.net.
    an administrator can do everything, including changing other
    administrators' passwords. It uses the ordinary sign-in (password plus
    authenticator code, or a passkey) and the ordinary web session (8 hours by
-   default, no separate re-authentication for sensitive actions). Changes are
+   default). A change made more than 15 minutes after the sign-in asks for
+   the password again first (the pending change is carried over); reading
+   never asks. Changes are
    POSTs protected by a CSRF token and are written to the audit log with the
    administrator's name. You cannot disable, delete or remove yourself from
    the administrators' group in the UI. Put `/admin` behind a network

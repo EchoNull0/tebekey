@@ -1,4 +1,5 @@
 //! The /admin pages: who may enter, CSRF, and each action's effect.
+use tebekey::admin::REAUTH_WINDOW;
 use tebekey::auth::hash_password;
 use tebekey::oidc::*;
 use tebekey::store::Db;
@@ -760,4 +761,71 @@ fn an_administrator_sees_and_ends_a_users_sessions() {
         p.db.use_refresh("rt-bob", 1, &|_| true).unwrap(),
         tebekey::store::RefreshLookup::NotFound
     ));
+}
+
+#[test]
+fn old_sign_ins_must_confirm_the_password_before_a_change() {
+    let p = setup();
+    let s = sign_in(&p, "alice");
+    // fresh: no question
+    s.post(&p, "/admin/groups/create", &[("name", "one")]);
+    assert!(p.db.group_exists("one").unwrap());
+    // reading pages never asks
+    p.advance_clock(REAUTH_WINDOW + 60);
+    assert_eq!(s.get(&p, "/admin/users", "").status, 200);
+    // a change after the window is held back and the password is asked
+    let r = s.post(&p, "/admin/groups/create", &[("name", "two")]);
+    assert_eq!(r.status, 200);
+    assert!(body(&r).contains("Confirm your password"));
+    assert!(
+        body(&r).contains("value=\"two\""),
+        "the pending change is carried along"
+    );
+    assert!(!p.db.group_exists("two").unwrap());
+    // wrong password: asked again, still nothing done
+    let confirm = |pw: &str| {
+        s.post(
+            &p,
+            "/admin/reauth",
+            &[
+                ("_path", "/groups/create"),
+                ("name", "two"),
+                ("reauth_password", pw),
+            ],
+        )
+    };
+    let r = confirm("wrong password here");
+    assert_eq!(r.status, 200);
+    assert!(body(&r).contains("password is wrong"));
+    assert!(!p.db.group_exists("two").unwrap());
+    // right password: the change goes through, and the next one is not held back
+    let r = confirm(PW);
+    assert_eq!(r.status, 303, "{}", body(&r));
+    assert!(p.db.group_exists("two").unwrap());
+    s.post(&p, "/admin/groups/create", &[("name", "three")]);
+    assert!(p.db.group_exists("three").unwrap());
+    // /reauth cannot be used to loop or to reach nothing
+    let r = s.post(
+        &p,
+        "/admin/reauth",
+        &[("_path", "/reauth"), ("reauth_password", PW)],
+    );
+    assert_eq!(r.status, 303);
+    assert_eq!(location(&r), "/admin");
+    let r = s.post(
+        &p,
+        "/admin/reauth",
+        &[("_path", "/nope"), ("reauth_password", PW)],
+    );
+    assert!(location(&r).contains("err="));
+    // repeated wrong passwords count toward the lockout
+    p.advance_clock(REAUTH_WINDOW + 60);
+    for _ in 0..12 {
+        confirm("wrong password here");
+    }
+    let r = confirm(PW);
+    assert_eq!(
+        r.status, 200,
+        "locked out: the right password is refused for a while"
+    );
 }

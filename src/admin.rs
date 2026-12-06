@@ -12,6 +12,9 @@ use crate::util::*;
 
 const PAGE_SIZE: i64 = 25;
 
+/// A change needs a sign-in (password, code or passkey) at most this long ago.
+pub const REAUTH_WINDOW: i64 = 900;
+
 type Form = Vec<(String, String)>;
 
 fn get<'a>(f: &'a Form, k: &str) -> &'a str {
@@ -119,6 +122,36 @@ impl Provider {
                     ),
                 );
             }
+            // Changes need a recent sign-in: after REAUTH_WINDOW the password is asked
+            // again, once, and the change the administrator was making then goes through.
+            let mut form = form;
+            let mut path = path.to_string();
+            if path == "/reauth" {
+                let original = get(&form, "_path").to_string();
+                if original.is_empty() || original == "/reauth" {
+                    return Response::redirect(303, "/admin");
+                }
+                if !self.reauthenticate(&admin, get(&form, "reauth_password")) {
+                    self.audit("admin.reauth_failed", &admin.username, "");
+                    let fields: Form = form
+                        .iter()
+                        .filter(|(k, _)| !matches!(k.as_str(), "reauth_password" | "_path"))
+                        .cloned()
+                        .collect();
+                    return reauth_page(&original, &fields, Some("The password is wrong."));
+                }
+                if let Some(tok) = cookie_value(req.cookie.as_deref(), "wk_session") {
+                    let _ = self.db.touch_session_auth(&token_hash(&tok), now);
+                }
+                form.retain(|(k, _)| !matches!(k.as_str(), "reauth_password" | "_path"));
+                path = original;
+            } else {
+                let auth_time = self.current_session(req, now).map_or(0, |s| s.auth_time);
+                if now - auth_time > REAUTH_WINDOW {
+                    return reauth_page(&path, &form, None);
+                }
+            }
+            let path = path.as_str();
             match self.admin_post(&admin, path, &form) {
                 Done::Notice(to, msg) => Response::redirect(
                     303,
@@ -1436,6 +1469,34 @@ impl Provider {
 
 /// Shortest password an administrator may set from the UI.
 const MIN_PASSWORD: usize = 10;
+
+/// "Confirm your password" with the pending change carried along as hidden fields.
+fn reauth_page(path: &str, fields: &Form, error: Option<&str>) -> Response {
+    let hidden: String = fields
+        .iter()
+        .map(|(k, v)| {
+            format!(
+                "<input type=\"hidden\" name=\"{}\" value=\"{}\">",
+                h(k),
+                h(v)
+            )
+        })
+        .collect();
+    let err = error.map_or(String::new(), |m| format!("<p class=\"err\">{}</p>", h(m)));
+    Response::html(
+        200,
+        page(
+            "Confirm",
+            &format!(
+                "<h1>Confirm your password</h1><p>You signed in a while ago. Enter your password to make this change.</p>{err}\
+                 <form method=\"post\" action=\"/admin/reauth\">{hidden}<input type=\"hidden\" name=\"_path\" value=\"{}\">\
+                 <input name=\"reauth_password\" type=\"password\" placeholder=\"Password\" autocomplete=\"current-password\" autofocus required>\
+                 <button type=\"submit\">Confirm and continue</button></form><p><a href=\"/admin\">Cancel</a></p>",
+                h(path)
+            ),
+        ),
+    )
+}
 
 fn sep(path: &str) -> char {
     if path.contains('?') { '&' } else { '?' }
