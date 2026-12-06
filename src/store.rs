@@ -39,6 +39,12 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE user_totp (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, secret BLOB NOT NULL,
                             last_step INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
      CREATE TABLE mfa_pending (hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);",
+    // 5
+    "CREATE TABLE passkeys (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                            public_key BLOB NOT NULL, sign_count INTEGER NOT NULL, name TEXT NOT NULL,
+                            created INTEGER NOT NULL, last_used INTEGER);
+     CREATE INDEX passkeys_user ON passkeys (user_id);
+     CREATE TABLE webauthn_challenges (challenge TEXT PRIMARY KEY, user_id TEXT, kind TEXT NOT NULL, expires INTEGER NOT NULL);",
 ];
 
 pub struct Db {
@@ -82,6 +88,15 @@ pub struct ServiceProvider {
     pub name_id: String,
     /// "assertion" | "response" | "both"
     pub sign: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Passkey {
+    pub id: String,
+    pub user_id: String,
+    pub public_key: Vec<u8>,
+    pub sign_count: u32,
+    pub name: String,
 }
 
 #[derive(Debug, Clone)]
@@ -575,6 +590,66 @@ impl Db {
         Ok(())
     }
 
+    // ---- passkeys ----
+
+    /// Stores a one-time challenge. Refuses when too many are pending (the
+    /// login challenge endpoint is public).
+    pub fn create_challenge(&self, challenge: &str, user_id: Option<&str>, kind: &str, expires: i64) -> Res<()> {
+        let c = self.c();
+        let n: i64 = c.query_row("SELECT COUNT(*) FROM webauthn_challenges", [], |r| r.get(0)).map_err(e)?;
+        if n >= 10_000 {
+            return Err("too many pending challenges".into());
+        }
+        c.execute("INSERT INTO webauthn_challenges (challenge, user_id, kind, expires) VALUES (?1, ?2, ?3, ?4)", params![challenge, user_id, kind, expires]).map_err(e)?;
+        Ok(())
+    }
+
+    /// Single use. Outer None: unknown/expired/other kind. Inner: the user it was issued to.
+    pub fn take_challenge(&self, challenge: &str, kind: &str, now: i64) -> Res<Option<Option<String>>> {
+        self.c()
+            .query_row(
+                "DELETE FROM webauthn_challenges WHERE challenge = ?1 AND kind = ?2 AND expires > ?3 RETURNING user_id",
+                params![challenge, kind, now],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(e)
+    }
+
+    pub fn add_passkey(&self, id: &str, user_id: &str, public_key: &[u8], sign_count: u32, name: &str, now: i64) -> Res<()> {
+        self.c()
+            .execute(
+                "INSERT INTO passkeys (id, user_id, public_key, sign_count, name, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, user_id, public_key, sign_count, name, now],
+            )
+            .map_err(e)?;
+        Ok(())
+    }
+
+    fn passkey_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Passkey> {
+        Ok(Passkey { id: r.get(0)?, user_id: r.get(1)?, public_key: r.get(2)?, sign_count: r.get(3)?, name: r.get(4)? })
+    }
+
+    pub fn passkey(&self, id: &str) -> Res<Option<Passkey>> {
+        self.c().query_row("SELECT id, user_id, public_key, sign_count, name FROM passkeys WHERE id = ?1", [id], Self::passkey_row).optional().map_err(e)
+    }
+
+    pub fn passkeys_of(&self, user_id: &str) -> Res<Vec<Passkey>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT id, user_id, public_key, sign_count, name FROM passkeys WHERE user_id = ?1 ORDER BY created").map_err(e)?;
+        let rows = st.query_map([user_id], Self::passkey_row).map_err(e)?;
+        rows.collect::<Result<_, _>>().map_err(e)
+    }
+
+    pub fn passkey_used(&self, id: &str, sign_count: u32, now: i64) -> Res<()> {
+        self.c().execute("UPDATE passkeys SET sign_count = ?1, last_used = ?2 WHERE id = ?3", params![sign_count, now, id]).map_err(e)?;
+        Ok(())
+    }
+
+    pub fn delete_passkey(&self, user_id: &str, id: &str) -> Res<bool> {
+        Ok(self.c().execute("DELETE FROM passkeys WHERE id = ?1 AND user_id = ?2", params![id, user_id]).map_err(e)? > 0)
+    }
+
     pub fn delete_session(&self, hash: &str) -> Res<()> {
         self.c().execute("DELETE FROM sessions WHERE hash = ?1", [hash]).map_err(e)?;
         Ok(())
@@ -615,7 +690,7 @@ impl Db {
 
     pub fn purge_expired(&self, now: i64) -> Res<()> {
         let c = self.c();
-        for t in ["auth_codes", "sessions", "access_tokens", "refresh_tokens", "mfa_pending"] {
+        for t in ["auth_codes", "sessions", "access_tokens", "refresh_tokens", "mfa_pending", "webauthn_challenges"] {
             c.execute(&format!("DELETE FROM {t} WHERE expires <= ?1"), [now]).map_err(e)?;
         }
         Ok(())

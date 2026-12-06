@@ -10,3 +10,5 @@ pub mod server;
 pub mod ldap;
 #[cfg(feature = "saml")]
 pub mod saml;
+pub mod cbor;
+pub mod webauthn;

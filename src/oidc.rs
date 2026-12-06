@@ -57,7 +57,7 @@ impl Response {
         r.headers.push(("x-frame-options".into(), "DENY".into()));
         r.headers.push((
             "content-security-policy".into(),
-            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'".into(),
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'".into(),
         ));
         r.headers.push(("x-content-type-options".into(), "nosniff".into()));
         r
@@ -168,6 +168,12 @@ impl Provider {
             ("GET" | "POST", "/authorize") => self.authorize(req),
             ("POST", "/token") => self.token(req),
             ("GET" | "POST", "/logout") => self.logout(req),
+            ("GET" | "POST", "/account") => self.account(req),
+            ("POST", "/account/passkey/begin") => self.passkey_register_begin(req),
+            ("POST", "/account/passkey/finish") => self.passkey_register_finish(req),
+            ("POST", "/account/passkey/delete") => self.passkey_delete(req),
+            ("POST", "/webauthn/login/begin") => self.webauthn_login_begin(),
+            ("GET", "/static/webauthn.js") => self.static_js(),
             #[cfg(feature = "saml")]
             ("GET", "/saml/metadata") => self.saml_metadata(),
             #[cfg(feature = "saml")]
@@ -346,6 +352,13 @@ impl Provider {
     /// account with a second factor) the code.
     pub(crate) fn process_login(&self, field: &dyn Fn(&str) -> String) -> LoginStep {
         let now = self.now();
+        let passkey = field("passkey");
+        if !passkey.is_empty() {
+            return match self.passkey_login(&passkey) {
+                Some(u) => LoginStep::Done(u),
+                None => LoginStep::Retry("The passkey was not accepted.".into()),
+            };
+        }
         let mfa_token = field("mfa_token");
         if mfa_token.is_empty() {
             return match self.authenticate(&field("username"), &field("password")) {
@@ -457,7 +470,7 @@ impl Provider {
         Response::redirect(303, &append_query(redirect_uri, &q))
     }
 
-    fn locked_out(&self, username: &str, now: i64) -> bool {
+    pub(crate) fn locked_out(&self, username: &str, now: i64) -> bool {
         let mut f = self.failures.lock().unwrap_or_else(|p| p.into_inner());
         match f.get(username) {
             Some((start, n)) if now - start < LOGIN_WINDOW => *n >= LOGIN_MAX_FAILURES,
@@ -469,7 +482,7 @@ impl Provider {
         }
     }
 
-    fn record_failure(&self, username: &str, now: i64) {
+    pub(crate) fn record_failure(&self, username: &str, now: i64) {
         let mut f = self.failures.lock().unwrap_or_else(|p| p.into_inner());
         if f.len() > 10_000 {
             f.retain(|_, (start, _)| now - *start < LOGIN_WINDOW);
@@ -785,7 +798,10 @@ pub(crate) fn login_form(action: &str, hidden: &[(&str, &str)], app_name: &str, 
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">{hid}\
          <input name=\"username\" placeholder=\"Username\" autocomplete=\"username\" autofocus required>\
          <input name=\"password\" type=\"password\" placeholder=\"Password\" autocomplete=\"current-password\" required>\
-         <button type=\"submit\">Sign in</button></form>",
+         <button type=\"submit\">Sign in</button>\
+         <input type=\"hidden\" name=\"passkey\" id=\"passkey-field\">\
+         <button type=\"button\" id=\"passkey-login\">Use a passkey</button></form><p id=\"passkey-msg\" class=\"err\"></p>\
+         <script src=\"/static/webauthn.js\" defer></script>",
         name = html_escape(app_name),
         action = html_escape(action),
         csrf = html_escape(csrf),
