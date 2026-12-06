@@ -1397,6 +1397,11 @@ impl Provider {
                 }
                 match self.db.create_sp(&sp, self.now()) {
                     Ok(()) => {
+                        if let Some(xml) = opt(get(f, "metadata"))
+                            && let Ok(Some((url, certs))) = crate::saml::parse_sp_slo(xml)
+                        {
+                            let _ = self.db.set_sp_slo(&entity, &url, &certs);
+                        }
                         self.audit("admin.saml.sp_create", who, &format!("entity={entity}"));
                         Done::Notice(sp_page(&entity), "Service provider added.".into())
                     }

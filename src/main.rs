@@ -558,9 +558,16 @@ fn main() {
                         name_id: name_id.into(),
                         sign: sign.into(),
                     };
-                    open_db(&o)
-                        .create_sp(&sp, now())
-                        .unwrap_or_else(|e| die(&e));
+                    let db = open_db(&o);
+                    db.create_sp(&sp, now()).unwrap_or_else(|e| die(&e));
+                    if let Some(f) = o.get("metadata")
+                        && let Ok(xml) = std::fs::read_to_string(f)
+                        && let Ok(Some((url, certs))) = tebekey::saml::parse_sp_slo(&xml)
+                    {
+                        db.set_sp_slo(&entity, &url, &certs)
+                            .unwrap_or_else(|e| die(&e));
+                        println!("single logout enabled: {url}");
+                    }
                     println!(
                         "service provider {entity} added; give it the IdP metadata from <issuer>/saml/metadata"
                     );

@@ -667,3 +667,156 @@ fn rotating_twice_before_the_first_starts_keeps_the_newest_started_key() {
     assert_eq!(signing_cert(&p, "_f"), last);
     assert_eq!(p.prune_saml_keys().unwrap(), 2);
 }
+
+// ---- single logout ----
+
+fn sp_metadata_with_slo(cert: &[u8]) -> String {
+    format!(
+        "<md:EntityDescriptor xmlns:md=\"urn:oasis:names:tc:SAML:2.0:metadata\" entityID=\"{SP}\"><md:SPSSODescriptor protocolSupportEnumeration=\"{NS_P}\">\
+         <md:KeyDescriptor use=\"signing\"><ds:KeyInfo xmlns:ds=\"{NS_DS}\"><ds:X509Data><ds:X509Certificate>{}</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor>\
+         <md:SingleLogoutService Binding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect\" Location=\"https://sp.example.test/slo\"/>\
+         <md:AssertionConsumerService Binding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST\" Location=\"{ACS}\" index=\"0\"/>\
+         </md:SPSSODescriptor></md:EntityDescriptor>",
+        STANDARD.encode(cert)
+    )
+}
+
+fn signed_logout_query(
+    key: &tebekey::jwt::SigningKeyPair,
+    id: &str,
+    relay: &str,
+    destination: &str,
+) -> String {
+    let xml = format!(
+        "<samlp:LogoutRequest xmlns:samlp=\"{NS_P}\" xmlns:saml=\"{NS_A}\" ID=\"{id}\" Version=\"2.0\" IssueInstant=\"2026-12-06T00:00:00Z\" Destination=\"{destination}\">\
+         <saml:Issuer>{SP}</saml:Issuer><saml:NameID>x</saml:NameID></samlp:LogoutRequest>"
+    );
+    let mut q = format!("SAMLRequest={}", percent_encode(&deflate_b64(&xml)));
+    if !relay.is_empty() {
+        q.push_str(&format!("&RelayState={}", percent_encode(relay)));
+    }
+    q.push_str(&format!(
+        "&SigAlg={}",
+        percent_encode("http://www.w3.org/2001/04/xmldsig-more#rsa-sha256")
+    ));
+    let sig = STANDARD.encode(key.sign_bytes(q.as_bytes()));
+    q.push_str(&format!("&Signature={}", percent_encode(&sig)));
+    q
+}
+
+#[test]
+fn single_logout_ends_the_session_and_answers_signed() {
+    let p = setup();
+    let key = tebekey::jwt::SigningKeyPair::generate("sp".into());
+    let cert = self_signed_cert(&key, "sp", 0);
+    let md = sp_metadata_with_slo(&cert);
+    let (url, certs) = parse_sp_slo(&md).unwrap().unwrap();
+    assert_eq!(url, "https://sp.example.test/slo");
+    p.db.set_sp_slo(SP, &url, &certs).unwrap();
+
+    // the IdP metadata advertises the endpoint
+    let m = body(&p.handle(&get("/saml/metadata", "", None)));
+    assert!(
+        m.contains("SingleLogoutService") && m.contains("https://id.example.test/saml/slo"),
+        "{m}"
+    );
+
+    let (_, session) = login(&p, &authn_xml("_l1", ""), "");
+    let cookie = format!("wk_session={session}");
+    let live = |s: &str| p.db.session(&token_hash(s), now_secs()).unwrap().is_some();
+    assert!(live(&session), "signed in before logout");
+
+    let q = signed_logout_query(&key, "_lo1", "rs", "https://id.example.test/saml/slo");
+    let r = p.handle(&get("/saml/slo", &q, Some(&cookie)));
+    assert_eq!(r.status, 303, "{}", body(&r));
+    let loc = r.header("location").unwrap().to_string();
+    assert!(
+        loc.starts_with("https://sp.example.test/slo?SAMLResponse="),
+        "{loc}"
+    );
+    assert!(loc.contains("&RelayState=rs&SigAlg="), "{loc}");
+    // the answer carries the IdP's signature over exactly what precedes it
+    let (signed, sig) = loc
+        .split_once("?")
+        .unwrap()
+        .1
+        .rsplit_once("&Signature=")
+        .unwrap();
+    let sig = STANDARD.decode(percent_decode(sig).unwrap()).unwrap();
+    let identity_cert = p.db.saml_keys().unwrap()[0].cert.clone();
+    let spki = spki_of_certificate(&identity_cert).unwrap();
+    assert!(tebekey::jwt::verify_rsa_sha256(
+        &spki,
+        signed.as_bytes(),
+        &sig
+    ));
+    // and says Success, in reply to our request
+    let resp = percent_decode(
+        signed
+            .split('&')
+            .next()
+            .unwrap()
+            .trim_start_matches("SAMLResponse="),
+    )
+    .unwrap();
+    let xml = miniz_oxide::inflate::decompress_to_vec(&STANDARD.decode(resp).unwrap()).unwrap();
+    let xml = String::from_utf8(xml).unwrap();
+    assert!(
+        xml.contains("InResponseTo=\"_lo1\"") && xml.contains("status:Success"),
+        "{xml}"
+    );
+    // the IdP session is gone
+    assert!(!live(&session), "session must have ended");
+}
+
+#[test]
+fn single_logout_refuses_unsigned_forged_and_misaddressed_requests() {
+    let p = setup();
+    let key = tebekey::jwt::SigningKeyPair::generate("sp".into());
+    let cert = self_signed_cert(&key, "sp", 0);
+    let (url, certs) = parse_sp_slo(&sp_metadata_with_slo(&cert)).unwrap().unwrap();
+    p.db.set_sp_slo(SP, &url, &certs).unwrap();
+    let (_, session) = login(&p, &authn_xml("_l1", ""), "");
+    let cookie = format!("wk_session={session}");
+    let still_in = || {
+        p.db.session(&token_hash(&session), now_secs())
+            .unwrap()
+            .is_some()
+    };
+    let dest = "https://id.example.test/saml/slo";
+
+    // unsigned
+    let unsigned = redirect_query(
+        &format!(
+            "<samlp:LogoutRequest xmlns:samlp=\"{NS_P}\" xmlns:saml=\"{NS_A}\" ID=\"_x\" Version=\"2.0\"><saml:Issuer>{SP}</saml:Issuer></samlp:LogoutRequest>"
+        ),
+        "",
+    );
+    assert_eq!(
+        p.handle(&get("/saml/slo", &unsigned, Some(&cookie))).status,
+        400
+    );
+    // signed by somebody else
+    let other = tebekey::jwt::SigningKeyPair::generate("o".into());
+    let q = signed_logout_query(&other, "_x", "", dest);
+    assert_eq!(p.handle(&get("/saml/slo", &q, Some(&cookie))).status, 400);
+    // tampered after signing (relay state changed)
+    let q = signed_logout_query(&key, "_x", "a", dest).replace("RelayState=a", "RelayState=b");
+    assert_eq!(p.handle(&get("/saml/slo", &q, Some(&cookie))).status, 400);
+    // meant for another IdP
+    let q = signed_logout_query(&key, "_x", "", "https://other.example.test/saml/slo");
+    assert_eq!(p.handle(&get("/saml/slo", &q, Some(&cookie))).status, 400);
+    assert!(still_in(), "no refused request may end the session");
+    // an SP without logout settings
+    let key2 = tebekey::jwt::SigningKeyPair::generate("n".into());
+    let p2 = setup();
+    let q = signed_logout_query(&key2, "_x", "", dest);
+    assert_eq!(p2.handle(&get("/saml/slo", &q, None)).status, 400);
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}

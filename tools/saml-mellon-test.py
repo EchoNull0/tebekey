@@ -153,6 +153,12 @@ ScriptAlias /{m}/whoami {cgi}
         check(f"{m}: mellon accepts the response and starts a session", "MELLON_NAME_ID" in body, body[:300])
         check(f"{m}: NameID is the e-mail address", "MELLON_NAME_ID=alice@example.test" in body, body[:300])
         check(f"{m}: attributes arrive", "alice@example.test" in body and "staff" in body and "Alice A" in body and "alice" in body, body[:600])
+        # single logout: mellon sends a signed LogoutRequest, the IdP ends its session and answers signed
+        lo = s.get(f"{SP}/{m}/mellon/logout", params={"ReturnTo": f"{SP}/{m}/whoami"})
+        asked_again = lo.status_code == 200 and 'name="password"' in lo.text and lo.url.startswith(ISS)
+        if not asked_again:
+            print(f"{m}: after logout HTTP {lo.status_code} {lo.url} {lo.text[:300]}\n" + open(os.path.join(sp_dir, "error.log")).read()[-3000:])
+        check(f"{m}: single logout ends the IdP session (the next visit asks for a password)", asked_again, f"{lo.status_code} {lo.url}")
         forged = dict(resp)
         x = base64.b64decode(resp["SAMLResponse"]).decode().replace("alice@example.test", "root@example.test")
         forged["SAMLResponse"] = base64.b64encode(x.encode()).decode()

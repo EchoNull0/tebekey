@@ -65,7 +65,7 @@ vulnerability, write to company@tebek.net.
    authenticator allow-listing. Adding a passkey needs a session plus the
    password (not the TOTP code).
 6. **SAML:** unsigned AuthnRequests are accepted (the response only ever goes
-   to a registered ACS URL); no single logout; the signing certificate is
+   to a registered ACS URL); single logout is SP-initiated only: a LogoutRequest must be signed (RSA-SHA256, HTTP-Redirect) by a certificate from the SP's imported metadata, and it ends only the browser's session here (other service providers are not told); the signing certificate is
    self-signed with a 20-year validity. `saml key rotate --issuer URL [--delay 3d]`
    adds a key that is published in the metadata at once and signs after the
    delay; service providers that only read the metadata once must be updated by

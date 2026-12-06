@@ -80,6 +80,20 @@ impl SigningKeyPair {
     }
 }
 
+/// RSASSA-PKCS1-v1_5 / SHA-256 verification with a DER SubjectPublicKeyInfo.
+pub fn verify_rsa_sha256(spki_der: &[u8], data: &[u8], sig: &[u8]) -> bool {
+    use rsa::pkcs1v15::{Signature, VerifyingKey};
+    use rsa::pkcs8::DecodePublicKey;
+    use rsa::signature::Verifier;
+    let Ok(key) = rsa::PublicKey::from_public_key_der(spki_der) else {
+        return false;
+    };
+    let Ok(sig) = Signature::try_from(sig) else {
+        return false;
+    };
+    VerifyingKey::<Sha256>::new(key).verify(data, &sig).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +112,10 @@ mod tests {
         let vk = VerifyingKey::<Sha256>::new(k.key.to_public_key());
         vk.verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &sig)
             .unwrap();
+        let data = b"SAMLRequest=x&SigAlg=y";
+        let sig = k.sign_bytes(data);
+        assert!(verify_rsa_sha256(&k.public_key_der(), data, &sig));
+        assert!(!verify_rsa_sha256(&k.public_key_der(), b"other", &sig));
         let jwk = k.jwk();
         assert_eq!(jwk["e"], "AQAB");
         assert_eq!(jwk["kid"], "k1");

@@ -311,6 +311,8 @@ impl Provider {
             ("GET", "/saml/metadata") => self.saml_metadata(),
             #[cfg(feature = "saml")]
             ("GET" | "POST", "/saml/sso") => self.saml_sso(req),
+            #[cfg(feature = "saml")]
+            ("GET", "/saml/slo") => self.saml_slo(req),
             ("GET" | "POST", "/userinfo") => self.userinfo(req),
             ("GET", "/healthz") => self.healthz(),
             ("GET", "/metrics") => self.metrics(req),

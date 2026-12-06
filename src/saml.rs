@@ -8,7 +8,7 @@
 //! parser but never validate a signature on untrusted XML.
 //!
 //! Not supported (on purpose, for now): IdP-initiated SSO, artifact binding,
-//! single logout, encrypted assertions, signed AuthnRequests (unsigned ones
+//! front-channel single logout to the other service providers, encrypted assertions, signed AuthnRequests (unsigned ones
 //! are safe here because the response only ever goes to a registered ACS URL).
 
 use crate::ber::{concat, enc_int, octets, tlv};
@@ -245,18 +245,123 @@ impl Provider {
              <md:EntityDescriptor xmlns:md=\"{NS_MD}\" entityID=\"{eid}\">\
              <md:IDPSSODescriptor WantAuthnRequestsSigned=\"false\" protocolSupportEnumeration=\"{NS_SAMLP}\">\
              {descriptors}\
+             <md:SingleLogoutService Binding=\"{BINDING_REDIRECT}\" Location=\"{slo}\"/>\
              <md:NameIDFormat>{NAMEID_PERSISTENT}</md:NameIDFormat><md:NameIDFormat>{NAMEID_EMAIL}</md:NameIDFormat>\
              <md:SingleSignOnService Binding=\"{BINDING_REDIRECT}\" Location=\"{sso}\"/>\
              <md:SingleSignOnService Binding=\"{BINDING_POST}\" Location=\"{sso}\"/>\
              </md:IDPSSODescriptor></md:EntityDescriptor>",
             eid = attr(&self.idp_entity_id()),
             sso = attr(&sso),
+            slo = attr(&format!("{}/saml/slo", self.issuer)),
         );
         let mut r = Response::new(200, "application/samlmetadata+xml", xml);
         r.headers.retain(|(k, _)| k != "cache-control");
         r.headers
             .push(("cache-control".into(), "public, max-age=300".into()));
         r
+    }
+
+    // ---- single logout (SP-initiated, HTTP-Redirect binding) ----
+
+    /// A service provider asks to end the user's session here. The request must be
+    /// signed (RSA-SHA256, redirect-binding signature over the query string) by a
+    /// certificate from the SP's metadata; the answer goes back signed to the SP's
+    /// registered SingleLogoutService. Other service providers are not told.
+    pub(crate) fn saml_slo(&self, req: &Request) -> Response {
+        let Some(query) = parse_form(&req.query) else {
+            return error_page("The request is malformed.");
+        };
+        let get = |n: &str| query.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone());
+        let raw = |n: &str| {
+            req.query
+                .split('&')
+                .find_map(|p| p.split_once('=').filter(|(k, _)| *k == n).map(|(_, v)| v))
+        };
+        let (Some(request), Some(sig_alg), Some(signature)) =
+            (get("SAMLRequest"), get("SigAlg"), get("Signature"))
+        else {
+            return error_page(
+                "A signed LogoutRequest is required (SAMLRequest, SigAlg, Signature).",
+            );
+        };
+        let lr = match decode_logout_request(&request) {
+            Ok(l) => l,
+            Err(msg) => return error_page(&format!("Invalid SAML request: {msg}")),
+        };
+        let slo = match self.db.sp(&lr.issuer).and_then(|sp| {
+            let slo = self.db.sp_slo(&lr.issuer)?;
+            Ok(sp.zip(slo))
+        }) {
+            Ok(Some((_, slo))) => slo,
+            Ok(None) => {
+                return error_page(
+                    "Unknown service provider, or it has no single logout settings.",
+                );
+            }
+            Err(_) => return error_page("Server error."),
+        };
+        if let Some(d) = &lr.destination
+            && *d != format!("{}/saml/slo", self.issuer)
+        {
+            return error_page("The request was meant for a different identity provider.");
+        }
+        if sig_alg != "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256" {
+            return error_page("Only RSA-SHA256 request signatures are supported.");
+        }
+        let (Some(raw_request), Some(raw_alg)) = (raw("SAMLRequest"), raw("SigAlg")) else {
+            return error_page("The request is malformed.");
+        };
+        let mut signed = format!("SAMLRequest={raw_request}");
+        if let Some(r) = raw("RelayState") {
+            signed.push_str(&format!("&RelayState={r}"));
+        }
+        signed.push_str(&format!("&SigAlg={raw_alg}"));
+        let Ok(sig) = STANDARD.decode(signature.trim()) else {
+            return error_page("The signature is not base64.");
+        };
+        let (slo_url, certs) = slo;
+        let verified = certs
+            .iter()
+            .filter_map(|c| spki_of_certificate(c))
+            .any(|spki| crate::jwt::verify_rsa_sha256(&spki, signed.as_bytes(), &sig));
+        if !verified {
+            return error_page("The request signature could not be verified.");
+        }
+        if let Some(tok) = cookie_value(req.cookie.as_deref(), "wk_session") {
+            if let Ok(Some(sess)) = self.db.session(&token_hash(&tok), self.now()) {
+                self.audit("saml.slo", &sess.user_id, &format!("sp={}", lr.issuer));
+            }
+            let _ = self.db.delete_session(&token_hash(&tok));
+        }
+        let Ok(identity) = self.saml_identity() else {
+            return error_page("The SAML signing key is not available.");
+        };
+        let xml = format!(
+            "<samlp:LogoutResponse xmlns:samlp=\"{NS_SAMLP}\" xmlns:saml=\"{NS_SAML}\" Destination=\"{}\" ID=\"_{}\" InResponseTo=\"{}\" IssueInstant=\"{}\" Version=\"2.0\">\
+             <saml:Issuer>{}</saml:Issuer><samlp:Status><samlp:StatusCode Value=\"urn:oasis:names:tc:SAML:2.0:status:Success\"/></samlp:Status></samlp:LogoutResponse>",
+            attr(&slo_url),
+            &random_token()[..32],
+            attr(&lr.id),
+            iso8601(self.now()),
+            text(&self.idp_entity_id()),
+        );
+        let deflated = miniz_oxide::deflate::compress_to_vec(xml.as_bytes(), 6);
+        let mut out = format!(
+            "SAMLResponse={}",
+            percent_encode(&STANDARD.encode(deflated))
+        );
+        if let Some(r) = get("RelayState") {
+            out.push_str(&format!("&RelayState={}", percent_encode(&r)));
+        }
+        out.push_str("&SigAlg=");
+        out.push_str(&percent_encode(
+            "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256",
+        ));
+        let sig = STANDARD.encode(identity.key.sign_bytes(out.as_bytes()));
+        out.push_str(&format!("&Signature={}", percent_encode(&sig)));
+        let sep = if slo_url.contains('?') { '&' } else { '?' };
+        Response::redirect(303, &format!("{slo_url}{sep}{out}"))
+            .with_header("set-cookie", self.cookie("wk_session", "", 0))
     }
 
     // ---- SSO endpoint ----
@@ -805,4 +910,140 @@ pub fn parse_sp_metadata(xml: &str) -> Result<(String, Vec<String>), String> {
         return Err("no HTTP-POST AssertionConsumerService found".into());
     }
     Ok((entity, urls))
+}
+
+// ---- single logout: reading LogoutRequests and SP metadata (untrusted input) ----
+
+#[derive(Debug)]
+pub struct LogoutRequest {
+    pub id: String,
+    pub issuer: String,
+    pub destination: Option<String>,
+}
+
+pub fn decode_logout_request(raw: &str) -> Result<LogoutRequest, String> {
+    let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.len() > 90_000 {
+        return Err("too large".into());
+    }
+    let bytes = STANDARD
+        .decode(compact)
+        .map_err(|_| "not base64".to_string())?;
+    let xml_bytes = miniz_oxide::inflate::decompress_to_vec_with_limit(&bytes, MAX_REQUEST_XML)
+        .map_err(|_| "cannot inflate (or it is larger than 64 KiB)".to_string())?;
+    let xml = String::from_utf8(xml_bytes).map_err(|_| "not UTF-8".to_string())?;
+    let doc = parse_xml(&xml)?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "LogoutRequest" || root.tag_name().namespace() != Some(NS_SAMLP) {
+        return Err("not a LogoutRequest".into());
+    }
+    if root.attribute("Version") != Some("2.0") {
+        return Err("Version must be 2.0".into());
+    }
+    let id = root.attribute("ID").ok_or("ID is missing")?;
+    if !valid_xml_id(id) {
+        return Err("malformed ID".into());
+    }
+    let issuer = root
+        .children()
+        .find(|n| {
+            n.is_element()
+                && n.tag_name().name() == "Issuer"
+                && n.tag_name().namespace() == Some(NS_SAML)
+        })
+        .and_then(|n| n.text())
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .ok_or("Issuer is missing")?;
+    Ok(LogoutRequest {
+        id: id.to_string(),
+        issuer,
+        destination: root.attribute("Destination").map(str::to_string),
+    })
+}
+
+/// (URL, signing certificates as DER)
+pub type SpSlo = (String, Vec<Vec<u8>>);
+
+/// A service provider's HTTP-Redirect SingleLogoutService URL and its signing
+/// certificates (DER) from its metadata. None when it has no redirect logout endpoint.
+pub fn parse_sp_slo(xml: &str) -> Result<Option<SpSlo>, String> {
+    let doc = parse_xml(xml)?;
+    let root = doc.root_element();
+    let url = root.descendants().find_map(|n| {
+        (n.is_element()
+            && n.tag_name().name() == "SingleLogoutService"
+            && n.tag_name().namespace() == Some(NS_MD)
+            && n.attribute("Binding") == Some(BINDING_REDIRECT))
+        .then(|| n.attribute("Location").map(str::to_string))
+        .flatten()
+    });
+    let certs: Vec<Vec<u8>> = root
+        .descendants()
+        .filter(|n| {
+            n.is_element()
+                && n.tag_name().name() == "KeyDescriptor"
+                && n.tag_name().namespace() == Some(NS_MD)
+                && n.attribute("use").is_none_or(|u| u == "signing")
+        })
+        .flat_map(|k| k.descendants())
+        .filter(|n| n.is_element() && n.tag_name().name() == "X509Certificate")
+        .filter_map(|n| n.text())
+        .filter_map(|t| {
+            let c: String = t.chars().filter(|c| !c.is_whitespace()).collect();
+            STANDARD.decode(c).ok()
+        })
+        .collect();
+    match url {
+        Some(u) if crate::util::valid_redirect(&u) && !certs.is_empty() => Ok(Some((u, certs))),
+        _ => Ok(None),
+    }
+}
+
+/// The DER SubjectPublicKeyInfo inside a DER X.509 certificate.
+pub fn spki_of_certificate(cert: &[u8]) -> Option<Vec<u8>> {
+    fn read(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+        let (&tag, rest) = b.split_first()?;
+        let (&l0, rest) = rest.split_first()?;
+        let (len, rest) = if l0 < 0x80 {
+            (l0 as usize, rest)
+        } else {
+            let n = (l0 & 0x7f) as usize;
+            if n == 0 || n > 3 || rest.len() < n {
+                return None;
+            }
+            (
+                rest[..n].iter().fold(0usize, |a, &x| (a << 8) | x as usize),
+                &rest[n..],
+            )
+        };
+        if rest.len() < len {
+            return None;
+        }
+        Some((tag, &rest[..len], &rest[len..]))
+    }
+    let (t, body, _) = read(cert)?;
+    if t != 0x30 {
+        return None;
+    }
+    let (t, tbs, _) = read(body)?;
+    if t != 0x30 {
+        return None;
+    }
+    let mut rest = tbs;
+    // optional [0] version, then serial, signature alg, issuer, validity, subject
+    let (t, _, r) = read(rest)?;
+    rest = if t == 0xA0 { r } else { rest };
+    let mut r = rest;
+    for _ in 0..5 {
+        let (_, _, next) = read(r)?;
+        r = next;
+    }
+    let (t, spki_body, _) = read(r)?;
+    if t != 0x30 {
+        return None;
+    }
+    // re-emit the full TLV of the SubjectPublicKeyInfo
+    let header_len = r.len() - read(r)?.2.len() - spki_body.len();
+    Some(r[..header_len + spki_body.len()].to_vec())
 }

@@ -60,7 +60,11 @@ tebekey saml sp add https://wiki.example.com/saml/metadata --acs https://wiki.ex
 * Signing: `assertion` (default), `response` or `both`. Most service providers
   accept one; if yours rejects the response, try another setting.
 * Supported: SP-initiated SSO, HTTP-Redirect or HTTP-POST for the request,
-  HTTP-POST for the response. Not supported: IdP-initiated SSO, single logout,
+  HTTP-POST for the response. Single logout: SP-initiated, HTTP-Redirect binding, the
+  LogoutRequest must be signed with RSA-SHA256 by a certificate in the SP's
+  metadata (import it with `--metadata`); the IdP session ends and a signed
+  LogoutResponse goes to the SP's registered logout URL. Other service providers
+  are not notified. Not supported: IdP-initiated SSO, IdP-initiated logout,
   encrypted assertions, artifact binding. Requests do not need to be signed;
   the response only goes to a registered ACS URL.
 * Tried in CI: SimpleSAMLphp 2 and the python3-saml library (registered from the

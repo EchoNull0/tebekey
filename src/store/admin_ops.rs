@@ -352,6 +352,9 @@ impl Db {
     }
 
     pub fn delete_sp(&self, entity_id: &str) -> Res<bool> {
+        let _ = self
+            .c()
+            .execute("DELETE FROM sp_slo WHERE entity_id = ?1", [entity_id]);
         let n = self
             .c()
             .execute(

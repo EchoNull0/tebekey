@@ -59,6 +59,9 @@ const MIGRATIONS: &[&str] = &[
                                 secret BLOB NOT NULL, expires INTEGER NOT NULL);",
     // 9: where a web session was started (shown to the user and the administrator)
     "ALTER TABLE sessions ADD COLUMN ip TEXT;",
+    // 10: single logout: where a service provider sends LogoutRequests and which certificates sign them
+    "CREATE TABLE sp_slo (entity_id TEXT PRIMARY KEY REFERENCES service_providers(entity_id) ON DELETE CASCADE,
+                          slo_url TEXT NOT NULL, certs TEXT NOT NULL);",
 ];
 
 mod admin_ops;
@@ -812,6 +815,48 @@ impl Db {
                 sign,
             })),
         }
+    }
+
+    /// Remembers a service provider's SingleLogoutService (HTTP-Redirect) URL and its signing certificates (DER).
+    pub fn set_sp_slo(&self, entity_id: &str, slo_url: &str, certs: &[Vec<u8>]) -> Res<()> {
+        let list: Vec<String> = certs
+            .iter()
+            .map(|c| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, c))
+            .collect();
+        self.c()
+            .execute(
+                "INSERT OR REPLACE INTO sp_slo (entity_id, slo_url, certs) VALUES (?1, ?2, ?3)",
+                params![
+                    entity_id,
+                    slo_url,
+                    serde_json::to_string(&list).map_err(|x| x.to_string())?
+                ],
+            )
+            .map_err(e)?;
+        Ok(())
+    }
+
+    pub fn sp_slo(&self, entity_id: &str) -> Res<Option<(String, Vec<Vec<u8>>)>> {
+        let row: Option<(String, String)> = self
+            .c()
+            .query_row(
+                "SELECT slo_url, certs FROM sp_slo WHERE entity_id = ?1",
+                [entity_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(e)?;
+        let Some((url, certs)) = row else {
+            return Ok(None);
+        };
+        let list: Vec<String> = serde_json::from_str(&certs).map_err(|x| x.to_string())?;
+        let certs = list
+            .iter()
+            .filter_map(|c| {
+                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, c).ok()
+            })
+            .collect();
+        Ok(Some((url, certs)))
     }
 
     pub fn list_sps(&self) -> Res<Vec<String>> {

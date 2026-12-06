@@ -23,13 +23,13 @@ backup, upgrade, monitoring), [connecting applications](docs/integrate.md)
 | | |
 |---|---|
 | OpenID Connect | authorization code + PKCE (S256), refresh-token rotation with reuse detection, discovery, JWKS (RS256), userinfo, token revocation (RFC 7009) and introspection (RFC 7662, confidential clients), RP-initiated logout, `prompt`, `max_age`, RFC 9207 `iss` |
-| SAML 2.0 | IdP only: SP-initiated Web SSO (Redirect/POST in, POST out), signed assertion and/or response, metadata, SP metadata import |
+| SAML 2.0 | IdP only: SP-initiated Web SSO (Redirect/POST in, POST out), signed assertion and/or response, metadata, SP metadata import, SP-initiated single logout (signed Redirect requests) |
 | LDAP v3 | read-only bind and search for apps that only speak LDAP; users, groups, `memberOf`; plain TCP, or LDAPS with `--ldap-tls-cert/--ldap-tls-key` (no StartTLS) |
 | Sign-in | password (argon2id), TOTP, passkeys (WebAuthn, ES256) |
 | Self-service | each user can change their password, set up or remove an authenticator app (with a confirming code), manage passkeys, see and end their sessions, disconnect applications, sign out everywhere |
 | Operations | online backup and verified restore, signing-key rotation (OIDC and SAML), optional encryption of stored secrets with an external master key, upgrade-tested schema migrations, audit log (stderr and database), web administration |
 
-Deliberately *not* included yet: IdP-initiated SAML, SAML single logout,
+Deliberately *not* included yet: IdP-initiated SAML, notifying other SPs on logout,
 encrypted assertions, LDAP writes or StartTLS, multi-tenancy, finer admin roles,
 social login / federation, SCIM.
 
