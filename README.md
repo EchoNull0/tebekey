@@ -98,7 +98,10 @@ sane ranges are refused at start).
 * **Memory.** Password hashing is limited to four concurrent argon2 runs
   (~19 MiB each). Measured on one machine with `tools/measure.py`: ~23 MiB peak
   idle, ~25 MiB after 40 sequential logins, ~83 MiB with 16 clients logging in at
-  once. No comparison with other products has been made.
+  once. With 10,000 users in the database (`tools/measure-large.py`, same machine): ready in
+  0.16 s, 13 ms median login (p95 18 ms), ~253 logins/s with 16 clients, peak ~85 MiB
+  under that load; the 4 MiB database adds little. LDAP was not measured at that size.
+  No comparison with other products has been made.
 
 ## Testing
 
