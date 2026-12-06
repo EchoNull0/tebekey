@@ -71,7 +71,9 @@ tebekey saml sp add https://wiki.example.com/saml/metadata --acs https://wiki.ex
 
 For applications that only know LDAP. Start with
 `--ldap-listen 127.0.0.1:3890 --ldap-base dc=example,dc=com` (plain TCP; keep it
-on loopback or a trusted network).
+on loopback or a trusted network). To expose it, add
+`--ldap-tls-cert cert.pem --ldap-tls-key key.pem` and point clients at `ldaps://host:PORT` (TLS from
+the first byte; StartTLS is not supported).
 
 | Setting | Value |
 |---|---|

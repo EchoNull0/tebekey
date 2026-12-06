@@ -840,7 +840,30 @@ const MAX_CONNECTIONS: usize = 256;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const FIRST_MESSAGE_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub async fn serve(listener: TcpListener, provider: Arc<Provider>, dir: Arc<Directory>) {
+/// TLS for LDAPS (implicit TLS on the listener) from PEM files.
+pub fn tls_acceptor(cert: &str, key: &str) -> Result<tokio_rustls::TlsAcceptor, String> {
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+    let certs = CertificateDer::pem_file_iter(cert)
+        .map_err(|e| format!("cannot read {cert}: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("{cert}: {e}"))?;
+    if certs.is_empty() {
+        return Err(format!("{cert}: no certificate found"));
+    }
+    let key = PrivateKeyDer::from_pem_file(key).map_err(|e| format!("cannot read {key}: {e}"))?;
+    let cfg = tokio_rustls::rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|e| format!("certificate and key do not fit: {e}"))?;
+    Ok(tokio_rustls::TlsAcceptor::from(Arc::new(cfg)))
+}
+
+pub async fn serve(
+    listener: TcpListener,
+    provider: Arc<Provider>,
+    dir: Arc<Directory>,
+    tls: Option<tokio_rustls::TlsAcceptor>,
+) {
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut shutdown = Box::pin(tokio::signal::ctrl_c());
     loop {
@@ -852,18 +875,26 @@ pub async fn serve(listener: TcpListener, provider: Arc<Provider>, dir: Arc<Dire
             continue; // full: drop the connection
         };
         let (provider, dir) = (provider.clone(), dir.clone());
+        let tls = tls.clone();
         tokio::spawn(async move {
-            connection(
-                stream,
-                Session::new(provider, dir).with_peer(crate::server::rate_key(peer.ip())),
-            )
-            .await;
+            let session = Session::new(provider, dir).with_peer(crate::server::rate_key(peer.ip()));
+            match tls {
+                None => connection(stream, session).await,
+                Some(acceptor) => {
+                    // a client that never finishes the handshake must not hold a slot
+                    if let Ok(Ok(stream)) =
+                        tokio::time::timeout(FIRST_MESSAGE_TIMEOUT, acceptor.accept(stream)).await
+                    {
+                        connection(stream, session).await;
+                    }
+                }
+            }
             drop(permit);
         });
     }
 }
 
-async fn connection(mut stream: tokio::net::TcpStream, mut session: Session) {
+async fn connection<S: AsyncReadExt + AsyncWriteExt + Unpin>(mut stream: S, mut session: Session) {
     let mut buf: Vec<u8> = Vec::new();
     let mut first = true;
     let mut chunk = [0u8; 8192];

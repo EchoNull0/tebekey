@@ -57,6 +57,7 @@ leave them out.
 | `--access-ttl` / `--session-ttl` | `1h` / `8h` | access and ID token, web session |
 | `--refresh-ttl` / `--refresh-max-age` | `30d` / `90d` | refresh token idle time, and the longest a chain lives from the sign-in |
 | `--ldap-listen ADDR --ldap-base DN` | off | read-only LDAP (plain TCP) |
+| `--ldap-tls-cert PEM --ldap-tls-key PEM` | off | LDAPS: TLS from the first byte on the same listener (rustls; no StartTLS). Use a certificate the clients trust; restart to reload |
 | `--ldap-readers GROUP` | `ldap-readers` | group whose members may search everything |
 | `--master-key-file PATH` | none | key file, mode 600 (or env `TEBEKEY_MASTER_KEY`) |
 
@@ -178,5 +179,5 @@ data), start the server. Test a restore before you need one.
 * `/admin` limited to your network if you can; few members in `admins`; give
   administrators a second factor or a passkey.
 * Backups running and a restore tested.
-* LDAP only on loopback or a trusted network (it is not encrypted).
+* LDAP only on loopback or a trusted network, or enable LDAPS with `--ldap-tls-cert/--ldap-tls-key` (without them it is not encrypted).
 * You have read the known limits in SECURITY.md.

@@ -11,7 +11,7 @@ const AUDIT_KEEP: i64 = 100_000;
 
 const USAGE: &str = "usage:
   tebekey serve --issuer URL [--data DIR] [--listen ADDR] [--trusted-proxies IP,IP]
-        [--admin-group NAME | --no-admin-ui] [--metrics-token-file FILE] [--access-ttl 1h] [--session-ttl 8h] [--refresh-ttl 30d] [--refresh-max-age 90d] [--ldap-listen ADDR --ldap-base DN [--ldap-readers GROUP]]
+        [--admin-group NAME | --no-admin-ui] [--metrics-token-file FILE] [--access-ttl 1h] [--session-ttl 8h] [--refresh-ttl 30d] [--refresh-max-age 90d] [--ldap-listen ADDR --ldap-base DN [--ldap-readers GROUP] [--ldap-tls-cert PEM --ldap-tls-key PEM]]
   tebekey user add USERNAME [--email E] [--name N]    (password is read from stdin)
   tebekey user passwd USERNAME      (new password from stdin; ends the user's sessions and tokens)
   tebekey user disable|enable USERNAME
@@ -34,7 +34,7 @@ const USAGE: &str = "usage:
 master key (optional, recommended): --master-key-file PATH (mode 600) or env TEBEKEY_MASTER_KEY, for every command
 token lifetimes (shown with their defaults): access 1h, web session 8h, refresh token 30d idle, refresh chain 90d from sign-in
 defaults: --data ./tebekey-data   --listen 127.0.0.1:8080   --ldap-readers ldap-readers
-LDAP is read-only and unencrypted: bind it to loopback or a trusted network only.";
+LDAP is read-only. Without --ldap-tls-cert/--ldap-tls-key the listener is plain text (bind it to loopback or a trusted network); with them it speaks LDAPS (TLS from the first byte; no StartTLS).";
 
 fn die(msg: &str) -> ! {
     eprintln!("tebekey: {msg}");
@@ -230,8 +230,18 @@ fn main() {
                     let ll = tokio::net::TcpListener::bind(laddr)
                         .await
                         .unwrap_or_else(|e| die(&format!("cannot listen on {laddr}: {e}")));
-                    eprintln!("tebekey: LDAP (read-only) on {laddr}, base {base}");
-                    tokio::spawn(tebekey::ldap::serve(ll, provider.clone(), dir));
+                    let tls = match (o.get("ldap-tls-cert"), o.get("ldap-tls-key")) {
+                        (Some(c), Some(k)) => {
+                            Some(tebekey::ldap::tls_acceptor(c, k).unwrap_or_else(|e| die(&e)))
+                        }
+                        (None, None) => None,
+                        _ => die("--ldap-tls-cert and --ldap-tls-key go together"),
+                    };
+                    eprintln!(
+                        "tebekey: LDAP{} (read-only) on {laddr}, base {base}",
+                        if tls.is_some() { "S (TLS)" } else { "" }
+                    );
+                    tokio::spawn(tebekey::ldap::serve(ll, provider.clone(), dir, tls));
                 }
                 server::serve(l, provider).await;
             });
