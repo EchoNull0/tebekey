@@ -69,3 +69,21 @@ jobs:
           python -m pip install requests lxml
           composer create-project simplesamlphp/simplesamlphp "$RUNNER_TEMP/ssp" --no-dev --no-interaction --prefer-dist
           python tools/saml-product-test.py target/release/tebekey "$RUNNER_TEMP/saml-product" "$RUNNER_TEMP/ssp"
+  oidc-product:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --locked
+      - name: oauth2-proxy as an OpenID Connect client
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -m pip install requests
+          mkdir "$RUNNER_TEMP/o2p"
+          gh release download --repo oauth2-proxy/oauth2-proxy --pattern '*linux-amd64.tar.gz' --dir "$RUNNER_TEMP/o2p"
+          tar -xzf "$RUNNER_TEMP"/o2p/*.tar.gz -C "$RUNNER_TEMP/o2p" --strip-components=1
+          python tools/oidc-product-test.py target/release/tebekey "$RUNNER_TEMP/oidc-product" "$RUNNER_TEMP/o2p/oauth2-proxy"
