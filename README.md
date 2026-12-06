@@ -110,5 +110,9 @@ python tools/measure.py target/release/tebekey /tmp/tebekey-measure
 `tools/interop.py` drives a real server with independent implementations
 (authlib and PyJWT for OIDC, ldap3 for LDAP, lxml and signxml for SAML
 signatures, pyotp for TOTP, a cbor2/cryptography virtual authenticator for
-passkeys). This is **not** OpenID certification. Not yet tested against real
-SAML service-provider products or real browsers.
+passkeys). In CI, SimpleSAMLphp (a real SAML service provider, installed with
+composer) and python3-saml sign in against it in all three signature modes, and
+Chromium drives the passkey and admin pages (`tools/browser-test.py`,
+`tools/saml-product-test.py`, `tools/saml-sp-test.py`). This is **not** OpenID
+certification, and only one SAML service-provider *product* has been tried so
+far; other products may be pickier.

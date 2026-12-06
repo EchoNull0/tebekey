@@ -62,6 +62,8 @@ tebekey saml sp add https://wiki.example.com/saml/metadata --acs https://wiki.ex
   HTTP-POST for the response. Not supported: IdP-initiated SSO, single logout,
   encrypted assertions, artifact binding. Requests do not need to be signed;
   the response only goes to a registered ACS URL.
+* Tried in CI: SimpleSAMLphp 2 and the python3-saml library (registered from the
+  service provider's own metadata). Other products have not been tried.
 * Attributes sent (names as is, basic name format): `uid` (user name), `displayName`, `mail` (if the account has an address) and `groups` (if it has any).
 
 ## LDAP (read-only)
