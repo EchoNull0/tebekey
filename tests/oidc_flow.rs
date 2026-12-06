@@ -302,6 +302,8 @@ fn discovery_and_jwks() {
     let k = json(&p.handle(&get("/jwks.json", "", None)));
     assert_eq!(k["keys"][0]["alg"], "RS256");
     assert!(k["keys"][0].get("d").is_none());
+    let r = p.handle(&get("/jwks.json", "", None));
+    assert_eq!(r.headers.iter().filter(|(n, _)| n == "cache-control").count(), 1);
 }
 
 #[test]

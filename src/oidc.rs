@@ -65,7 +65,12 @@ impl Response {
         r
     }
 
+    /// Adds a header; for single-valued headers other than set-cookie the
+    /// new value replaces any existing one.
     fn with_header(mut self, k: &str, v: String) -> Response {
+        if k != "set-cookie" {
+            self.headers.retain(|(n, _)| n != k);
+        }
         self.headers.push((k.into(), v));
         self
     }
