@@ -132,6 +132,55 @@ try:
         check("user deleted with a confirmation", "deleted" in page.inner_text("p.ok"))
         page.click("nav >> text=Audit log")
         check("audit log lists the admin actions", "admin.user.create" in page.inner_text("table"))
+
+        # 5. an RS256-only authenticator: the registration options are narrowed to alg -257 in the
+        # browser, so the credential the (second, fresh) virtual authenticator makes is an RSA key
+        ctx2 = browser.new_context()
+        page2 = ctx2.new_page()
+        cdp2 = ctx2.new_cdp_session(page2)
+        cdp2.send("WebAuthn.enable")
+        cdp2.send("WebAuthn.addVirtualAuthenticator", {"options": {
+            "protocol": "ctap2", "transport": "internal", "hasResidentKey": True,
+            "hasUserVerification": True, "isUserVerified": True, "automaticPresenceSimulation": True}})
+        seen = []
+
+        def narrow(route):
+            resp = route.fetch()
+            data = resp.json()
+            data["publicKey"]["pubKeyCredParams"] = [c for c in data["publicKey"]["pubKeyCredParams"] if c["alg"] == -257]
+            seen.append(data["publicKey"]["pubKeyCredParams"])
+            route.fulfill(response=resp, json=data)
+
+        page2.route("**/account/passkey/begin", narrow)
+        page2.goto(ISS + "/account")
+        page2.fill("input[name=username]", "alice")
+        page2.fill("input[name=password]", "correct horse")
+        page2.click("button[type=submit]")
+        page2.wait_for_selector("#passkey-register")
+        page2.fill("#passkey-name", "rsa-virtual")
+        page2.fill("#passkey-password", "correct horse")
+        page2.click("#passkey-register")
+        try:
+            page2.wait_for_selector("li:has-text('rsa-virtual')", timeout=15000)
+            registered = True
+        except Exception:
+            registered = False
+            print("account page after the RS256 attempt:", page2.inner_text("body")[:500])
+        check("an RS256 passkey registers (only -257 offered)", registered and seen == [[{"type": "public-key", "alg": -257}]])
+        landed.clear()
+        ctx2.clear_cookies()
+        verifier2 = b64(os.urandom(32))
+        challenge2 = b64(hashlib.sha256(verifier2.encode()).digest())
+        q2 = urllib.parse.urlencode({"client_id": "spa", "redirect_uri": CB, "response_type": "code",
+                                     "scope": "openid", "state": "s2", "nonce": "n2",
+                                     "code_challenge": challenge2, "code_challenge_method": "S256"})
+        page2.goto(ISS + "/authorize?" + q2)
+        page2.click("#passkey-login")
+        try:
+            page2.wait_for_url(re.compile(r"localhost:18999/cb"), timeout=15000)
+        except Exception:
+            print("page after the RS256 sign-in attempt:", page2.inner_text("body")[:500])
+        check("RS256 passkey sign-in redirects to the client with a code", landed and "code=" in landed[0] and "state=s2" in landed[0])
         browser.close()
 finally:
     cb_server.shutdown()
