@@ -27,6 +27,8 @@ const PATHS: &[&str] = &[
     "/",
     "/authorize",
     "/token",
+    "/healthz",
+    "/metrics",
     "/revoke",
     "/introspect",
     "/userinfo",

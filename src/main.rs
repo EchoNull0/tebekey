@@ -11,7 +11,7 @@ const AUDIT_KEEP: i64 = 100_000;
 
 const USAGE: &str = "usage:
   tebekey serve --issuer URL [--data DIR] [--listen ADDR] [--trusted-proxies IP,IP]
-        [--admin-group NAME | --no-admin-ui] [--access-ttl 1h] [--session-ttl 8h] [--refresh-ttl 30d] [--refresh-max-age 90d] [--ldap-listen ADDR --ldap-base DN [--ldap-readers GROUP]]
+        [--admin-group NAME | --no-admin-ui] [--metrics-token-file FILE] [--access-ttl 1h] [--session-ttl 8h] [--refresh-ttl 30d] [--refresh-max-age 90d] [--ldap-listen ADDR --ldap-base DN [--ldap-readers GROUP]]
   tebekey user add USERNAME [--email E] [--name N]    (password is read from stdin)
   tebekey user passwd USERNAME      (new password from stdin; ends the user's sessions and tokens)
   tebekey user disable|enable USERNAME
@@ -158,6 +158,15 @@ fn main() {
                 if let Some(v) = o.get(opt) {
                     *slot = parse_duration(v).unwrap_or_else(|e| die(&format!("--{opt}: {e}")));
                 }
+            }
+            if let Some(f) = o.get("metrics-token-file") {
+                let t = std::fs::read_to_string(f)
+                    .unwrap_or_else(|e| die(&format!("cannot read {f}: {e}")));
+                let t = t.trim().to_string();
+                if t.len() < 16 {
+                    die("--metrics-token-file: the token must be at least 16 characters");
+                }
+                provider.metrics_token = Some(t);
             }
             if o.flag("no-admin-ui") {
                 provider.admin_group = None;

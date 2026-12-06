@@ -50,6 +50,12 @@ passkeys, sessions, groups, delete), groups, OpenID Connect applications
 signing certificates, OpenID signing keys, and shows the audit log and the
 settings. It needs no JavaScript.
 
+Operations: `GET /healthz` answers `ok` (200) when the database responds, for
+load balancers. `GET /metrics` (Prometheus text format: accounts, sessions,
+uptime, counters of sign-in and admin events) exists only if you start with
+`--metrics-token-file FILE` (a secret of at least 16 characters, sent as
+`Authorization: Bearer ...`); it exposes no user names or other identifiers.
+
 Run it behind a TLS-terminating reverse proxy; the `--issuer` URL is the public
 address clients use. Discovery is at `/.well-known/openid-configuration`.
 

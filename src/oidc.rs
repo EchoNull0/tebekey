@@ -180,6 +180,10 @@ pub struct Provider {
     pub lifetimes: Lifetimes,
     /// Members of this group may use /admin. None switches the UI off.
     pub admin_group: Option<String>,
+    /// Bearer token that unlocks /metrics; None keeps /metrics off.
+    pub metrics_token: Option<String>,
+    started: i64,
+    events: Mutex<std::collections::BTreeMap<String, u64>>,
 }
 
 impl Provider {
@@ -200,6 +204,9 @@ impl Provider {
             trusted_proxies: Vec::new(),
             lifetimes: Lifetimes::default(),
             admin_group: Some("admins".into()),
+            metrics_token: None,
+            started: now(),
+            events: Mutex::new(std::collections::BTreeMap::new()),
         };
         p.reload_keys()?;
         Ok(p)
@@ -256,6 +263,12 @@ impl Provider {
         // the admin UI reads the same events from the database; a failed
         // write must never break a login
         let _ = self.db.audit_add(self.now(), event, &who, &detail);
+        *self
+            .events
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(event.to_string())
+            .or_default() += 1;
     }
 
     pub fn now(&self) -> i64 {
@@ -299,8 +312,72 @@ impl Provider {
             #[cfg(feature = "saml")]
             ("GET" | "POST", "/saml/sso") => self.saml_sso(req),
             ("GET" | "POST", "/userinfo") => self.userinfo(req),
+            ("GET", "/healthz") => self.healthz(),
+            ("GET", "/metrics") => self.metrics(req),
             _ => Response::new(404, "text/plain", "not found"),
         }
+    }
+
+    /// For load balancers and orchestrators: 200 when the database answers.
+    fn healthz(&self) -> Response {
+        match self.db.counts(self.now()) {
+            Ok(_) => Response::new(200, "text/plain", "ok"),
+            Err(_) => Response::new(503, "text/plain", "database unavailable"),
+        }
+    }
+
+    /// Prometheus text format, behind a bearer token (`--metrics-token-file`).
+    /// Counters restart with the process; they count audit events.
+    fn metrics(&self, req: &Request) -> Response {
+        let Some(want) = &self.metrics_token else {
+            return Response::new(404, "text/plain", "not found");
+        };
+        let given = req
+            .authorization
+            .as_deref()
+            .and_then(|a| a.strip_prefix("Bearer "))
+            .unwrap_or("");
+        if !ct_eq(token_hash(given).as_bytes(), token_hash(want).as_bytes()) {
+            return Response::new(401, "text/plain", "")
+                .with_header("www-authenticate", "Bearer".into());
+        }
+        let now = self.now();
+        let c = self.db.counts(now).unwrap_or_default();
+        let mut out = String::new();
+        let mut gauge = |name: &str, help: &str, v: i64| {
+            out.push_str(&format!(
+                "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {v}\n"
+            ));
+        };
+        gauge("tebekey_users", "Accounts.", c.users);
+        gauge("tebekey_users_disabled", "Disabled accounts.", c.disabled);
+        gauge("tebekey_groups", "Groups.", c.groups);
+        gauge("tebekey_clients", "OpenID Connect applications.", c.clients);
+        gauge(
+            "tebekey_saml_service_providers",
+            "SAML service providers.",
+            c.service_providers,
+        );
+        gauge("tebekey_sessions", "Live web sessions.", c.live_sessions);
+        gauge(
+            "tebekey_uptime_seconds",
+            "Seconds since the server started.",
+            now - self.started,
+        );
+        gauge(
+            "tebekey_schema_version",
+            "Database schema version.",
+            crate::store::SCHEMA_VERSION,
+        );
+        out.push_str(&format!(
+            "# HELP tebekey_build_info Version of the running server.\n# TYPE tebekey_build_info gauge\ntebekey_build_info{{version=\"{}\"}} 1\n",
+            env!("CARGO_PKG_VERSION")
+        ));
+        out.push_str("# HELP tebekey_events_total Audit events since the server started.\n# TYPE tebekey_events_total counter\n");
+        for (event, n) in self.events.lock().unwrap_or_else(|p| p.into_inner()).iter() {
+            out.push_str(&format!("tebekey_events_total{{event=\"{event}\"}} {n}\n"));
+        }
+        Response::new(200, "text/plain; version=0.0.4; charset=utf-8", out)
     }
 
     fn discovery(&self) -> Response {
