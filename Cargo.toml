@@ -22,3 +22,6 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "time", "mac
 
 [profile.dev.package."*"]
 opt-level = 3
+
+[dev-dependencies]
+base64 = "0.23"
