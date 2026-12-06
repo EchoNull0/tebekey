@@ -87,7 +87,7 @@ try:
     wait_for(GF + "/api/health")
 
     s, done = login_as("alice", "wrong")
-    check("Grafana sends the browser to the IdP with a PKCE S256 challenge",
+    check("Grafana sends the browser to the IdP; a wrong password stays on its login",
           done.url.startswith(ISS) and "Wrong username or password" in done.text, done.url)
     s, done = login_as("alice", "correct horse")
     me = s.get(GF + "/api/user")
