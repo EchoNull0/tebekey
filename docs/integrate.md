@@ -72,7 +72,7 @@ tebekey saml sp add https://wiki.example.com/saml/metadata --acs https://wiki.ex
   service provider's own metadata. Other products have not been tried. In
   Shibboleth, map the attributes by name with `nameFormat` `...attrname-format:basic`
   and permit them in an attribute filter, or they are dropped.
-* Attributes sent (names as is, basic name format): `uid` (user name), `displayName`, `mail` (if the account has an address) and `groups` (if it has any), plus the custom attributes set with `tebekey user attr`.
+* Attributes sent (names as is, basic name format): `uid` (user name), `displayName`, `mail` (if the account has an address) and `groups` (if it has any), plus the custom attributes listed for this provider (`tebekey saml sp attrs`).
 
 ## LDAP (read-only)
 

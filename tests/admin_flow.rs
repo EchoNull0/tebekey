@@ -829,3 +829,117 @@ fn old_sign_ins_must_confirm_the_password_before_a_change() {
         "locked out: the right password is refused for a while"
     );
 }
+
+#[test]
+fn custom_attributes_and_their_release_from_the_ui() {
+    let p = setup();
+    let s = sign_in(&p, "alice");
+    let alice = p.db.user_by_name("alice").unwrap().unwrap();
+    // set (several values, one per line), see it, remove it
+    let r = s.post(
+        &p,
+        "/admin/users/attr-set",
+        &[
+            ("u", "alice"),
+            ("attr", "department"),
+            ("values", "eng\nops\n"),
+        ],
+    );
+    assert!(!location(&r).contains("err="), "{}", location(&r));
+    assert_eq!(
+        p.db.user_attrs(&alice.id).unwrap(),
+        vec![(
+            "department".to_string(),
+            vec!["eng".to_string(), "ops".to_string()]
+        )]
+    );
+    let page = body(&s.get(&p, "/admin/users/view", "u=alice"));
+    assert!(
+        page.contains("department") && page.contains("eng, ops"),
+        "{page}"
+    );
+    // reserved and malformed names are refused with a message
+    for bad in ["mail", "uid", "1x", "a b"] {
+        let r = s.post(
+            &p,
+            "/admin/users/attr-set",
+            &[("u", "alice"), ("attr", bad), ("values", "x")],
+        );
+        assert!(location(&r).contains("err="), "{bad}");
+    }
+    // a service provider and an application get nothing until listed
+    s.post(
+        &p,
+        "/admin/saml/create",
+        &[
+            ("entity", "https://sp.example.test/metadata"),
+            ("acs", "https://sp.example.test/acs"),
+            ("name_id", "email"),
+            ("sign", "both"),
+        ],
+    );
+    assert!(
+        p.db.release_list("saml", "https://sp.example.test/metadata")
+            .is_empty()
+    );
+    let r = s.post(
+        &p,
+        "/admin/saml/release",
+        &[
+            ("id", "https://sp.example.test/metadata"),
+            ("names", "department\n"),
+        ],
+    );
+    assert!(!location(&r).contains("err="), "{}", location(&r));
+    assert_eq!(
+        p.db.release_list("saml", "https://sp.example.test/metadata"),
+        vec!["department"]
+    );
+    let page = body(&s.get(
+        &p,
+        "/admin/saml/view",
+        "id=https%3A%2F%2Fsp.example.test%2Fmetadata",
+    ));
+    assert!(
+        page.contains("Single logout") && page.contains("department"),
+        "{page}"
+    );
+    s.post(
+        &p,
+        "/admin/clients/create",
+        &[
+            ("id", "app"),
+            ("redirect", "https://app.example.test/cb"),
+            ("name", "App"),
+            ("public", "on"),
+        ],
+    );
+    let r = s.post(
+        &p,
+        "/admin/clients/release",
+        &[("id", "app"), ("names", "department, teams")],
+    );
+    assert!(!location(&r).contains("err="), "{}", location(&r));
+    assert_eq!(
+        p.db.release_list("oidc", "app"),
+        vec!["department", "teams"]
+    );
+    let r = s.post(
+        &p,
+        "/admin/clients/release",
+        &[("id", "app"), ("names", "email")],
+    );
+    assert!(
+        location(&r).contains("err="),
+        "standard claim names are refused"
+    );
+    // deleting the application or provider forgets the list
+    s.post(&p, "/admin/clients/delete", &[("id", "app")]);
+    assert!(p.db.release_list("oidc", "app").is_empty());
+    s.post(
+        &p,
+        "/admin/users/attr-unset",
+        &[("u", "alice"), ("attr", "department")],
+    );
+    assert!(p.db.user_attrs(&alice.id).unwrap().is_empty());
+}

@@ -570,9 +570,12 @@ impl Provider {
         if !groups.is_empty() {
             attrs.push(("groups", groups));
         }
+        let release = self.db.release_list("saml", &sp.entity_id);
         let custom = self.db.user_attrs(&user.id).unwrap_or_default();
         for (name, values) in &custom {
-            attrs.push((name.as_str(), values.clone()));
+            if release.iter().any(|r| r == "*" || r == name) {
+                attrs.push((name.as_str(), values.clone()));
+            }
         }
         let assertion_id = format!("_{}", &random_token()[..32]);
         let sign_assertion = sp.sign != "response";
@@ -964,6 +967,11 @@ pub fn decode_logout_request(raw: &str) -> Result<LogoutRequest, String> {
         issuer,
         destination: root.attribute("Destination").map(str::to_string),
     })
+}
+
+/// Where this IdP receives LogoutRequests.
+pub fn slo_endpoint(issuer: &str) -> String {
+    format!("{issuer}/saml/slo")
 }
 
 /// (URL, signing certificates as DER)

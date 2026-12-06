@@ -314,6 +314,11 @@ impl Db {
             )
             .map_err(e)?;
         }
+        tx.execute(
+            "DELETE FROM attr_release WHERE kind = 'oidc' AND id = ?1",
+            [client_id],
+        )
+        .map_err(e)?;
         let n = tx
             .execute("DELETE FROM clients WHERE client_id = ?1", [client_id])
             .map_err(e)?;
@@ -355,6 +360,10 @@ impl Db {
         let _ = self
             .c()
             .execute("DELETE FROM sp_slo WHERE entity_id = ?1", [entity_id]);
+        let _ = self.c().execute(
+            "DELETE FROM attr_release WHERE kind = 'saml' AND id = ?1",
+            [entity_id],
+        );
         let n = self
             .c()
             .execute(

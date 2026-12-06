@@ -65,6 +65,8 @@ const MIGRATIONS: &[&str] = &[
     // 11: administrator-defined user attributes (released over SAML and LDAP)
     "CREATE TABLE user_attrs (user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                               name TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (user_id, name, value));",
+    // 12: which custom user attributes a service provider (kind 'saml') or an OpenID client (kind 'oidc') receives
+    "CREATE TABLE attr_release (kind TEXT NOT NULL, id TEXT NOT NULL, names TEXT NOT NULL, PRIMARY KEY (kind, id));",
 ];
 
 mod admin_ops;
@@ -90,6 +92,47 @@ pub const RESERVED_ATTRS: &[&str] = &[
 
 /// user id -> [(attribute name, values)]
 pub type UserAttrs = std::collections::HashMap<String, Vec<(String, Vec<String>)>>;
+
+/// Claim names an OpenID Connect client must never get from a custom attribute.
+pub const OIDC_CLAIMS: &[&str] = &[
+    "sub",
+    "iss",
+    "aud",
+    "exp",
+    "iat",
+    "nbf",
+    "jti",
+    "auth_time",
+    "nonce",
+    "at_hash",
+    "c_hash",
+    "azp",
+    "sid",
+    "acr",
+    "amr",
+    "scope",
+    "client_id",
+    "name",
+    "given_name",
+    "family_name",
+    "middle_name",
+    "nickname",
+    "preferred_username",
+    "profile",
+    "picture",
+    "website",
+    "email",
+    "email_verified",
+    "gender",
+    "birthdate",
+    "zoneinfo",
+    "locale",
+    "phone_number",
+    "phone_number_verified",
+    "address",
+    "updated_at",
+    "groups",
+];
 
 pub fn valid_attr_name(n: &str) -> bool {
     let b = n.as_bytes();
@@ -666,6 +709,55 @@ impl Db {
 
     pub fn user_attrs(&self, user_id: &str) -> Res<Vec<(String, Vec<String>)>> {
         Ok(self.all_user_attrs()?.remove(user_id).unwrap_or_default())
+    }
+
+    /// Names of custom attributes released to a service provider ("saml") or client ("oidc");
+    /// "*" means all. Nothing is released until an administrator says so.
+    pub fn release_list(&self, kind: &str, id: &str) -> Vec<String> {
+        self.c()
+            .query_row(
+                "SELECT names FROM attr_release WHERE kind = ?1 AND id = ?2",
+                params![kind, id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn set_release_list(&self, kind: &str, id: &str, names: &[String]) -> Res<()> {
+        if names.len() > 100 || names.iter().any(|n| n != "*" && !valid_attr_name(n)) {
+            return Err("names must be valid custom attribute names (or *), at most 100".into());
+        }
+        if kind == "oidc" {
+            if names.iter().any(|n| n == "*") {
+                return Err("list the attributes by name (no *) for an OpenID client".into());
+            }
+            if let Some(n) = names
+                .iter()
+                .find(|n| OIDC_CLAIMS.iter().any(|c| c.eq_ignore_ascii_case(n)))
+            {
+                return Err(format!("{n} is a standard OpenID Connect claim name"));
+            }
+        }
+        let j = serde_json::to_string(names).map_err(|x| x.to_string())?;
+        let c = self.c();
+        if names.is_empty() {
+            c.execute(
+                "DELETE FROM attr_release WHERE kind = ?1 AND id = ?2",
+                params![kind, id],
+            )
+            .map_err(e)?;
+        } else {
+            c.execute(
+                "INSERT OR REPLACE INTO attr_release (kind, id, names) VALUES (?1, ?2, ?3)",
+                params![kind, id, j],
+            )
+            .map_err(e)?;
+        }
+        Ok(())
     }
 
     pub fn list_users(&self) -> Res<Vec<User>> {

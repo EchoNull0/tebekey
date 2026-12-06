@@ -1175,6 +1175,9 @@ impl Provider {
         if granted.contains(&"groups") {
             claims["groups"] = json!(self.db.groups_of(&user.id).unwrap_or_default());
         }
+        if granted.contains(&"profile") {
+            self.add_custom_claims(&mut claims, &client.client_id, &user.id);
+        }
         let mut out = json!({
             "access_token": access, "token_type": "Bearer", "expires_in": self.lifetimes.access,
             "id_token": self.sign(&claims), "scope": scope,
@@ -1292,6 +1295,24 @@ impl Provider {
 
     // ---- /userinfo ----
 
+    /// Custom user attributes the administrator released to this client, as claims of the same name
+    /// (a single value as a string, several as an array).
+    fn add_custom_claims(&self, claims: &mut serde_json::Value, client_id: &str, user_id: &str) {
+        let release = self.db.release_list("oidc", client_id);
+        if release.is_empty() {
+            return;
+        }
+        for (name, values) in self.db.user_attrs(user_id).unwrap_or_default() {
+            if release.contains(&name) && claims.get(&name).is_none() {
+                claims[&name] = if values.len() == 1 {
+                    json!(values[0])
+                } else {
+                    json!(values)
+                };
+            }
+        }
+    }
+
     fn userinfo(&self, req: &Request) -> Response {
         let unauthorized = |desc: &str| {
             Response::new(401, "text/plain", "").with_header(
@@ -1334,6 +1355,9 @@ impl Provider {
         }
         if scopes.contains(&"groups") {
             out["groups"] = json!(self.db.groups_of(&user.id).unwrap_or_default());
+        }
+        if scopes.contains(&"profile") {
+            self.add_custom_claims(&mut out, &at.client_id, &user.id);
         }
         Response::json(200, &out)
     }

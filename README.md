@@ -26,7 +26,7 @@ backup, upgrade, monitoring), [connecting applications](docs/integrate.md)
 | SAML 2.0 | IdP only: SP-initiated Web SSO (Redirect/POST in, POST out), signed assertion and/or response, metadata, SP metadata import, SP-initiated single logout (signed Redirect requests) |
 | LDAP v3 | read-only bind and search for apps that only speak LDAP; users, groups, `memberOf`; plain TCP, or LDAPS with `--ldap-tls-cert/--ldap-tls-key` (no StartTLS) |
 | Sign-in | password (argon2id), TOTP, passkeys (WebAuthn, ES256) |
-| Attributes | administrator-defined multi-valued user attributes, released in SAML assertions and on LDAP entries |
+| Attributes | administrator-defined multi-valued user attributes, released per service provider / application (SAML attributes, OIDC claims) and on LDAP entries |
 | Self-service | each user can change their password, set up or remove an authenticator app (with a confirming code), manage passkeys, see and end their sessions, disconnect applications, sign out everywhere |
 | Operations | online backup and verified restore, signing-key rotation (OIDC and SAML), optional encryption of stored secrets with an external master key, upgrade-tested schema migrations, audit log (stderr and database), web administration |
 

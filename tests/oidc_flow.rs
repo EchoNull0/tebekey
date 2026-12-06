@@ -1069,3 +1069,47 @@ fn wrong_client_secrets_are_limited_per_address() {
     // ...and not from another one
     assert_eq!(from("203.0.113.1", "web:s3cret").status, 200);
 }
+
+#[test]
+fn custom_attributes_become_claims_only_when_released_and_scoped() {
+    let p = setup();
+    p.db.set_user_attr("alice", "department", &["eng".into()])
+        .unwrap();
+    p.db.set_user_attr("alice", "teams", &["a".into(), "b".into()])
+        .unwrap();
+    p.db.set_user_attr("alice", "secret", &["x".into()])
+        .unwrap();
+    let claims_of = |t: &serde_json::Value| -> serde_json::Value {
+        serde_json::from_slice(
+            &b64_decode(t["id_token"].as_str().unwrap().split('.').nth(1).unwrap()).unwrap(),
+        )
+        .unwrap()
+    };
+    let userinfo = |t: &serde_json::Value| {
+        let mut ui = get("/userinfo", "", None);
+        ui.authorization = Some(format!("Bearer {}", t["access_token"].as_str().unwrap()));
+        json(&p.handle(&ui))
+    };
+    // nothing is released by default
+    let t = code_to_tokens(&p, "openid profile");
+    assert!(claims_of(&t).get("department").is_none());
+    assert!(userinfo(&t).get("department").is_none());
+    // standard claim names and wildcards are refused
+    assert!(
+        p.db.set_release_list("oidc", "web", &["email".into()])
+            .is_err()
+    );
+    assert!(p.db.set_release_list("oidc", "web", &["*".into()]).is_err());
+    p.db.set_release_list("oidc", "web", &["department".into(), "teams".into()])
+        .unwrap();
+    let t = code_to_tokens(&p, "openid profile");
+    for c in [claims_of(&t), userinfo(&t)] {
+        assert_eq!(c["department"], "eng");
+        assert_eq!(c["teams"], serde_json::json!(["a", "b"]));
+        assert!(c.get("secret").is_none(), "only what was released");
+    }
+    // without the profile scope nothing is added
+    let t = code_to_tokens(&p, "openid");
+    assert!(claims_of(&t).get("department").is_none());
+    assert!(userinfo(&t).get("department").is_none());
+}

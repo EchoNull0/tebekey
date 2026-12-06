@@ -26,6 +26,8 @@ const USAGE: &str = "usage:
   tebekey client list
   tebekey saml sp add ENTITY_ID --acs URL [--acs URL...] | --metadata FILE   [--name N] [--name-id persistent|email|username] [--sign assertion|response|both]
   tebekey saml key list|rotate [--delay 3d]|prune --issuer URL   (SAML signing key rotation: the new certificate is published at once and signs after the delay)
+  tebekey saml sp attrs ENTITY_ID [NAME... | *]   (custom attributes this service provider receives; none by default)
+  tebekey client attrs CLIENT_ID [NAME...]        (custom attributes put in this client's ID token and userinfo, with scope profile)
   tebekey saml sp list              (the IdP metadata is served at <issuer>/saml/metadata)
   tebekey backup FILE               (consistent copy, safe while the server runs; refuses to overwrite)
   tebekey restore FILE [--force]    (stop the server first; checks the file; keeps the old data as tebekey.db.before-restore)
@@ -655,6 +657,24 @@ fn main() {
                         "service provider {entity} added; give it the IdP metadata from <issuer>/saml/metadata"
                     );
                 }
+                "attrs" => {
+                    let entity = o.positional.first().unwrap_or_else(|| die(USAGE));
+                    let db = open_db(&o);
+                    if db.sp(entity).unwrap_or_else(|e| die(&e)).is_none() {
+                        die("no such service provider");
+                    }
+                    let names: Vec<String> = o.positional[1..].to_vec();
+                    db.set_release_list("saml", entity, &names)
+                        .unwrap_or_else(|e| die(&e));
+                    println!(
+                        "{entity} receives: {}",
+                        if names.is_empty() {
+                            "no custom attributes".into()
+                        } else {
+                            names.join(", ")
+                        }
+                    );
+                }
                 "list" => {
                     for e in open_db(&o).list_sps().unwrap_or_else(|e| die(&e)) {
                         println!("{e}");
@@ -725,6 +745,25 @@ fn main() {
             {
                 println!("{c}");
             }
+        }
+        "client" if rest.first().map(String::as_str) == Some("attrs") => {
+            let o = Opts::parse(&rest[1..], &[]);
+            let id = o.positional.first().unwrap_or_else(|| die(USAGE));
+            let db = open_db(&o);
+            if db.client(id).unwrap_or_else(|e| die(&e)).is_none() {
+                die("no such client");
+            }
+            let names: Vec<String> = o.positional[1..].to_vec();
+            db.set_release_list("oidc", id, &names)
+                .unwrap_or_else(|e| die(&e));
+            println!(
+                "{id} receives: {}",
+                if names.is_empty() {
+                    "no custom attributes".into()
+                } else {
+                    names.join(", ")
+                }
+            );
         }
         "client" if rest.first().map(String::as_str) == Some("add") => {
             let o = Opts::parse(&rest[1..], &["public"]);

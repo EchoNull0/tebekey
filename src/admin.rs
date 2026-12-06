@@ -40,6 +40,14 @@ fn lines(s: &str) -> Vec<String> {
         .collect()
 }
 
+/// Names separated by spaces, commas or lines.
+fn split_names(s: &str) -> Vec<String> {
+    s.split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 fn opt(s: &str) -> Option<&str> {
     let t = s.trim();
     (!t.is_empty()).then_some(t)
@@ -462,6 +470,29 @@ impl Provider {
                 )
             })
             .collect();
+        let attr_rows: String = self
+            .db
+            .user_attrs(&u.id)
+            .unwrap_or_default()
+            .iter()
+            .map(|(n, v)| {
+                format!(
+                    "<li><b>{}</b>: {} {}</li>",
+                    h(n),
+                    h(&v.join(", ")),
+                    form(
+                        "/admin/users/attr-unset",
+                        csrf,
+                        &format!(
+                            "{id}<input type=\"hidden\" name=\"attr\" value=\"{}\">",
+                            h(n)
+                        ),
+                        "Remove",
+                        true,
+                    )
+                )
+            })
+            .collect();
         let now = self.now();
         let session_rows: String = self
             .db
@@ -551,6 +582,7 @@ impl Provider {
              <h2>Password</h2>{pw}\
              <h2>Second factor</h2><p>Authenticator app: <b>{totp_state}</b>. Passkeys: {npk}.</p>{totp_forms}<ul>{passkey_rows}</ul>\
              <h2>Groups</h2><ul>{member_rows}</ul>{add_group}\
+             <h2>Custom attributes</h2><p class=\"meta\">Released only where a service provider or application lists them.</p><ul>{attr_rows}</ul>{attr_form}\
              <h2>Sessions</h2><ul>{session_rows}</ul><h2>Connected applications</h2><ul>{app_rows}</ul>\
              <p>Ends every web session and token of this user.</p>{revoke}\
              <h2>Account</h2>{account}",
@@ -611,6 +643,17 @@ impl Provider {
                 )
             },
             revoke = form("/admin/users/revoke", csrf, &id, "End all sessions", true),
+            attr_rows = attr_rows,
+            attr_form = form(
+                "/admin/users/attr-set",
+                csrf,
+                &format!(
+                    "{id}<label>Name<input name=\"attr\" required></label>\
+                     <label>Values (one per line; replaces the old values)<textarea name=\"values\" rows=\"2\" required></textarea></label>"
+                ),
+                "Set attribute",
+                false,
+            ),
             account = account,
         ))
     }
@@ -723,7 +766,7 @@ impl Provider {
             h(&c.client_id)
         );
         Some(format!(
-            "<p>Type: <b>{}</b>. Discovery: <code>{}/.well-known/openid-configuration</code></p>{}{}<h2>Delete</h2>{}",
+            "<p>Type: <b>{}</b>. Discovery: <code>{}/.well-known/openid-configuration</code></p>{}{}{}<h2>Delete</h2>{}",
             if c.secret_hash.is_some() {
                 "confidential (has a secret)"
             } else {
@@ -744,6 +787,22 @@ impl Provider {
                 "Save",
                 false,
             ),
+            {
+                let cur = self.db.release_list("oidc", &c.client_id).join("\n");
+                format!(
+                    "<h2>Custom attributes in tokens</h2><p class=\"meta\">Put in the ID token and userinfo as claims of the same name when the scope <code>profile</code> is granted. Standard claim names are refused.</p>{}",
+                    form(
+                        "/admin/clients/release",
+                        csrf,
+                        &format!(
+                            "{hid}<label>Attribute names (one per line)<textarea name=\"names\" rows=\"2\">{}</textarea></label>",
+                            h(&cur)
+                        ),
+                        "Save",
+                        false,
+                    )
+                )
+            },
             if c.secret_hash.is_some() {
                 format!(
                     "<h2>Secret</h2><p>A new secret replaces the old one at once and ends this application's refresh tokens.</p>{}",
@@ -842,8 +901,16 @@ impl Provider {
                 .collect()
         };
         Some(format!(
-            "<p>Entity ID: <code>{}</code></p>{}<h2>Delete</h2>{}",
+            "<p>Entity ID: <code>{}</code></p><p>Single logout: {}</p>{}<h2>Custom attributes released</h2><p class=\"meta\">One name per line, or <code>*</code> for all. None by default.</p>{}<h2>Delete</h2>{}",
             h(&s.entity_id),
+            match self.db.sp_slo(&s.entity_id).ok().flatten() {
+                Some((url, certs)) => format!(
+                    "<b>on</b> (signed requests to <code>{}</code>, {} certificate(s) from its metadata)",
+                    h(&crate::saml::slo_endpoint(&self.issuer)),
+                    certs.len()
+                ) + &format!("; answers go to <code>{}</code>", h(&url)),
+                None => "off (import metadata with a redirect-binding logout service and a signing certificate to enable)".to_string(),
+            },
             form(
                 "/admin/saml/update",
                 csrf,
@@ -856,6 +923,16 @@ impl Provider {
                     h(&s.acs_urls.join("\n")),
                     opts(&s.name_id, &["persistent", "email", "username"]),
                     opts(&s.sign, &["assertion", "response", "both"]),
+                ),
+                "Save",
+                false,
+            ),
+            form(
+                "/admin/saml/release",
+                csrf,
+                &format!(
+                    "{hid}<label>Attribute names<textarea name=\"names\" rows=\"3\">{}</textarea></label>",
+                    h(&self.db.release_list("saml", &s.entity_id).join("\n"))
                 ),
                 "Save",
                 false,
@@ -1171,6 +1248,29 @@ impl Provider {
                     _ => bad(user_page(&u), "No such passkey."),
                 }
             }
+            "/users/attr-set" => {
+                match db.set_user_attr(&u, get(f, "attr").trim(), &lines(get(f, "values"))) {
+                    Ok(true) => {
+                        log(
+                            "admin.user.attr_set",
+                            &format!("user={u} attr={}", get(f, "attr").trim()),
+                        );
+                        ok(user_page(&u), "Attribute saved.")
+                    }
+                    Ok(false) => bad(back_users, "No such user."),
+                    Err(e) => bad(user_page(&u), &e),
+                }
+            }
+            "/users/attr-unset" => match db.unset_user_attr(&u, get(f, "attr")) {
+                Ok(true) => {
+                    log(
+                        "admin.user.attr_unset",
+                        &format!("user={u} attr={}", get(f, "attr")),
+                    );
+                    ok(user_page(&u), "Attribute removed.")
+                }
+                _ => bad(user_page(&u), "No such attribute."),
+            },
             "/users/group-add" => match db.add_member(&g, &u) {
                 Ok(()) => {
                     log("admin.group.member_add", &format!("group={g} user={u}"));
@@ -1287,6 +1387,19 @@ impl Provider {
                         ok(client_page(&id), "Saved.")
                     }
                     _ => bad("/admin/clients".into(), "No such application."),
+                }
+            }
+            "/clients/release" => {
+                let names = split_names(get(f, "names"));
+                match db.set_release_list("oidc", &id, &names) {
+                    Ok(()) => {
+                        log(
+                            "admin.client.attrs",
+                            &format!("client={id} attrs={}", names.join(",")),
+                        );
+                        ok(client_page(&id), "Saved.")
+                    }
+                    Err(e) => bad(client_page(&id), &e),
                 }
             }
             "/clients/rotate" => {
@@ -1406,6 +1519,20 @@ impl Provider {
                         Done::Notice(sp_page(&entity), "Service provider added.".into())
                     }
                     Err(e) => Done::Problem(back, e),
+                }
+            }
+            "/saml/release" => {
+                let names = split_names(get(f, "names"));
+                match self.db.set_release_list("saml", &id, &names) {
+                    Ok(()) => {
+                        self.audit(
+                            "admin.saml.attrs",
+                            who,
+                            &format!("entity={id} attrs={}", names.join(",")),
+                        );
+                        Done::Notice(sp_page(&id), "Saved.".into())
+                    }
+                    Err(e) => Done::Problem(sp_page(&id), e),
                 }
             }
             "/saml/update" => {

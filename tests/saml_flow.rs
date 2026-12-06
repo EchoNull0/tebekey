@@ -832,6 +832,13 @@ fn custom_attributes_are_released_in_the_assertion() {
         p.db.set_user_attr("alice", "mail", &["x".into()]).is_err(),
         "reserved"
     );
+    p.db.set_user_attr("alice", "private", &["x".into()])
+        .unwrap();
+    // nothing is released until the administrator lists it
+    let (page, _) = login(&p, &authn_xml("_c0", ""), "");
+    assert!(!response_xml(&page).contains("department"));
+    p.db.set_release_list("saml", SP, &["department".into(), "employeeNumber".into()])
+        .unwrap();
     let (page, _) = login(&p, &authn_xml("_c1", ""), "");
     let xml = response_xml(&page);
     assert!(xml.contains("Name=\"department\""), "{xml}");
@@ -850,4 +857,11 @@ fn custom_attributes_are_released_in_the_assertion() {
     assert_eq!(values("department"), vec!["eng", "ops"]);
     assert_eq!(values("employeeNumber"), vec!["42"]);
     assert_eq!(values("uid"), vec!["alice"]);
+    assert!(
+        values("private").is_empty(),
+        "unlisted attributes stay home"
+    );
+    p.db.set_release_list("saml", SP, &["*".into()]).unwrap();
+    let (page, _) = login(&p, &authn_xml("_c2", ""), "");
+    assert!(response_xml(&page).contains("Name=\"private\""));
 }
