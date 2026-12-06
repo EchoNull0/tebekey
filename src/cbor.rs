@@ -30,13 +30,25 @@ impl Cbor {
         self.get(&Cbor::Int(key))
     }
     pub fn as_int(&self) -> Option<i64> {
-        if let Cbor::Int(i) = self { Some(*i) } else { None }
+        if let Cbor::Int(i) = self {
+            Some(*i)
+        } else {
+            None
+        }
     }
     pub fn as_bytes(&self) -> Option<&[u8]> {
-        if let Cbor::Bytes(b) = self { Some(b) } else { None }
+        if let Cbor::Bytes(b) = self {
+            Some(b)
+        } else {
+            None
+        }
     }
     pub fn as_text(&self) -> Option<&str> {
-        if let Cbor::Text(t) = self { Some(t) } else { None }
+        if let Cbor::Text(t) = self {
+            Some(t)
+        } else {
+            None
+        }
     }
 }
 
@@ -71,8 +83,15 @@ fn item(input: &[u8], pos: &mut usize, depth: usize) -> Result<Cbor, &'static st
     Ok(match major {
         0 => Cbor::Int(i64::try_from(arg).map_err(|_| "integer too large")?),
         1 => Cbor::Int(-1 - i64::try_from(arg).map_err(|_| "integer too large")?),
-        2 => Cbor::Bytes(take(input, pos, usize::try_from(arg).map_err(|_| "too large")?)?.to_vec()),
-        3 => Cbor::Text(String::from_utf8(take(input, pos, usize::try_from(arg).map_err(|_| "too large")?)?.to_vec()).map_err(|_| "text is not UTF-8")?),
+        2 => {
+            Cbor::Bytes(take(input, pos, usize::try_from(arg).map_err(|_| "too large")?)?.to_vec())
+        }
+        3 => Cbor::Text(
+            String::from_utf8(
+                take(input, pos, usize::try_from(arg).map_err(|_| "too large")?)?.to_vec(),
+            )
+            .map_err(|_| "text is not UTF-8")?,
+        ),
         4 => {
             if arg > MAX_ITEMS {
                 return Err("array too long");
@@ -112,7 +131,10 @@ mod tests {
     use super::*;
 
     fn d(hex: &str) -> Result<Cbor, &'static str> {
-        let b: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+        let b: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
         let (v, n) = decode(&b)?;
         assert_eq!(n, b.len(), "all input consumed");
         Ok(v)
@@ -132,12 +154,24 @@ mod tests {
         assert_eq!(d("4401020304"), Ok(Cbor::Bytes(vec![1, 2, 3, 4])));
         assert_eq!(d("6161"), Ok(Cbor::Text("a".into())));
         assert_eq!(d("6449455446"), Ok(Cbor::Text("IETF".into())));
-        assert_eq!(d("83010203"), Ok(Cbor::Array(vec![Cbor::Int(1), Cbor::Int(2), Cbor::Int(3)])));
-        assert_eq!(d("a201020304"), Ok(Cbor::Map(vec![(Cbor::Int(1), Cbor::Int(2)), (Cbor::Int(3), Cbor::Int(4))])));
+        assert_eq!(
+            d("83010203"),
+            Ok(Cbor::Array(vec![Cbor::Int(1), Cbor::Int(2), Cbor::Int(3)]))
+        );
+        assert_eq!(
+            d("a201020304"),
+            Ok(Cbor::Map(vec![
+                (Cbor::Int(1), Cbor::Int(2)),
+                (Cbor::Int(3), Cbor::Int(4))
+            ]))
+        );
         assert_eq!(d("f4"), Ok(Cbor::Bool(false)));
         assert_eq!(d("f5"), Ok(Cbor::Bool(true)));
         assert_eq!(d("f6"), Ok(Cbor::Null));
-        assert_eq!(d("a26161016162820203").unwrap().get_text("b").unwrap(), &Cbor::Array(vec![Cbor::Int(2), Cbor::Int(3)]));
+        assert_eq!(
+            d("a26161016162820203").unwrap().get_text("b").unwrap(),
+            &Cbor::Array(vec![Cbor::Int(2), Cbor::Int(3)])
+        );
     }
 
     #[test]
@@ -161,7 +195,12 @@ mod tests {
     #[test]
     fn fuzz_never_panics() {
         let mut x: u64 = 0x2545F4914F6CDD1D;
-        let mut next = || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
         for _ in 0..300_000 {
             let n = (next() % 48) as usize;
             let b: Vec<u8> = (0..n).map(|_| next() as u8).collect();

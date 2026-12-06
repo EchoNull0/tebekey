@@ -27,13 +27,24 @@ pub fn iso8601(secs: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 /// Redirect / ACS URIs: absolute, no fragment, https unless loopback.
 pub fn valid_redirect(u: &str) -> bool {
-    let Some((scheme, rest)) = u.split_once("://") else { return false };
-    if u.contains('#') || rest.is_empty() || rest.starts_with('/') || u.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    let Some((scheme, rest)) = u.split_once("://") else {
+        return false;
+    };
+    if u.contains('#')
+        || rest.is_empty()
+        || rest.starts_with('/')
+        || u.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
         return false;
     }
     match scheme {
@@ -42,7 +53,11 @@ pub fn valid_redirect(u: &str) -> bool {
             let host = rest.split(['/', '?', ':']).next().unwrap_or("");
             host == "localhost" || host == "127.0.0.1" || rest.starts_with("[::1]")
         }
-        s => s.contains('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')),
+        s => {
+            s.contains('.')
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+        }
     }
 }
 

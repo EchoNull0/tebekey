@@ -23,20 +23,37 @@ pub async fn serve(listener: TcpListener, provider: Arc<Provider>) {
         tokio::spawn(async move {
             let svc = service_fn(move |req| respond(provider.clone(), req));
             let mut http = hyper::server::conn::http1::Builder::new();
-            http.timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(10)).max_buf_size(32 * 1024);
-            let _ = tokio::time::timeout(Duration::from_secs(60), http.serve_connection(TokioIo::new(stream), svc)).await;
+            http.timer(TokioTimer::new())
+                .header_read_timeout(Duration::from_secs(10))
+                .max_buf_size(32 * 1024);
+            let _ = tokio::time::timeout(
+                Duration::from_secs(60),
+                http.serve_connection(TokioIo::new(stream), svc),
+            )
+            .await;
         });
     }
 }
 
-async fn respond(provider: Arc<Provider>, req: hyper::Request<Incoming>) -> Result<hyper::Response<Full<Bytes>>, std::convert::Infallible> {
+async fn respond(
+    provider: Arc<Provider>,
+    req: hyper::Request<Incoming>,
+) -> Result<hyper::Response<Full<Bytes>>, std::convert::Infallible> {
     let (parts, body) = req.into_parts();
-    let header = |n: &str| parts.headers.get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let header = |n: &str| {
+        parts
+            .headers
+            .get(n)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
     let body = match Limited::new(body, MAX_BODY).collect().await {
         Ok(b) => b.to_bytes(),
         Err(_) => return Ok(simple(413, "request body too large")),
     };
-    let Ok(body) = String::from_utf8(body.to_vec()) else { return Ok(simple(400, "body is not UTF-8")) };
+    let Ok(body) = String::from_utf8(body.to_vec()) else {
+        return Ok(simple(400, "body is not UTF-8"));
+    };
     let request = Request {
         method: parts.method.to_string(),
         path: parts.uri.path().to_string(),
@@ -54,7 +71,10 @@ async fn respond(provider: Arc<Provider>, req: hyper::Request<Incoming>) -> Resu
 }
 
 fn simple(status: u16, msg: &str) -> hyper::Response<Full<Bytes>> {
-    hyper::Response::builder().status(status).body(Full::new(Bytes::from(msg.to_string()))).unwrap()
+    hyper::Response::builder()
+        .status(status)
+        .body(Full::new(Bytes::from(msg.to_string())))
+        .unwrap()
 }
 
 fn build(r: Response) -> hyper::Response<Full<Bytes>> {
@@ -62,5 +82,6 @@ fn build(r: Response) -> hyper::Response<Full<Bytes>> {
     for (k, v) in &r.headers {
         b = b.header(k, v);
     }
-    b.body(Full::new(Bytes::from(r.body))).unwrap_or_else(|_| simple(500, "internal error"))
+    b.body(Full::new(Bytes::from(r.body)))
+        .unwrap_or_else(|_| simple(500, "internal error"))
 }

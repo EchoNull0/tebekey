@@ -55,7 +55,11 @@ pub fn parse_dn(s: &str) -> Option<Vec<(String, String)>> {
     for part in parts {
         let (attr, val) = part.split_once('=')?;
         let attr = attr.trim().to_lowercase();
-        if attr.is_empty() || !attr.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') {
+        if attr.is_empty()
+            || !attr
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+        {
             return None;
         }
         let val = unescape(val.trim())?;
@@ -99,7 +103,10 @@ pub fn escape_rdn(v: &str) -> String {
     let mut o = String::new();
     for (i, c) in v.chars().enumerate() {
         let last = i + 1 == v.chars().count();
-        if matches!(c, ',' | '+' | '"' | '\\' | '<' | '>' | ';' | '=') || (i == 0 && (c == '#' || c == ' ')) || (last && c == ' ') {
+        if matches!(c, ',' | '+' | '"' | '\\' | '<' | '>' | ';' | '=')
+            || (i == 0 && (c == '#' || c == ' '))
+            || (last && c == ' ')
+        {
             o.push('\\');
         }
         o.push(c);
@@ -118,7 +125,10 @@ pub struct Entry {
 impl Entry {
     fn get(&self, name: &str) -> Option<&Vec<String>> {
         let n = name.split(';').next().unwrap_or("").to_lowercase();
-        self.attrs.iter().find(|(k, _)| k.to_lowercase() == n).map(|(_, v)| v)
+        self.attrs
+            .iter()
+            .find(|(k, _)| k.to_lowercase() == n)
+            .map(|(_, v)| v)
     }
 }
 
@@ -131,7 +141,14 @@ fn uuid_for(kind: &str, id: &str) -> String {
     b[6] = (b[6] & 0x0f) | 0x50;
     b[8] = (b[8] & 0x3f) | 0x80;
     let x = |r: std::ops::Range<usize>| b[r].iter().map(|v| format!("{v:02x}")).collect::<String>();
-    format!("{}-{}-{}-{}-{}", x(0..4), x(4..6), x(6..8), x(8..10), x(10..16))
+    format!(
+        "{}-{}-{}-{}-{}",
+        x(0..4),
+        x(4..6),
+        x(6..8),
+        x(8..10),
+        x(10..16)
+    )
 }
 
 pub struct Directory {
@@ -142,8 +159,14 @@ pub struct Directory {
 
 impl Directory {
     pub fn new(base: &str, reader_group: &str) -> Result<Directory, String> {
-        let parsed = parse_dn(base).filter(|p| !p.is_empty()).ok_or("invalid LDAP base DN (example: dc=example,dc=com)")?;
-        Ok(Directory { base: base.trim().to_string(), base_parsed: parsed, reader_group: reader_group.to_string() })
+        let parsed = parse_dn(base)
+            .filter(|p| !p.is_empty())
+            .ok_or("invalid LDAP base DN (example: dc=example,dc=com)")?;
+        Ok(Directory {
+            base: base.trim().to_string(),
+            base_parsed: parsed,
+            reader_group: reader_group.to_string(),
+        })
     }
 
     fn user_dn(&self, username: &str) -> String {
@@ -157,7 +180,11 @@ impl Directory {
     /// Maps a bind DN to a username if it is uid=<name>,ou=users,<base>.
     pub fn username_from_dn(&self, dn: &str) -> Option<String> {
         let p = parse_dn(dn)?;
-        if p.len() != self.base_parsed.len() + 2 || p[2..] != self.base_parsed[..] || p[1] != ("ou".into(), "users".into()) || p[0].0 != "uid" {
+        if p.len() != self.base_parsed.len() + 2
+            || p[2..] != self.base_parsed[..]
+            || p[1] != ("ou".into(), "users".into())
+            || p[0].0 != "uid"
+        {
             return None;
         }
         Some(p[0].1.clone())
@@ -172,30 +199,69 @@ impl Directory {
                 ("supportedLDAPVersion".into(), vec!["3".into()]),
                 ("subschemaSubentry".into(), vec![]),
                 ("vendorName".into(), vec!["Tebekey".into()]),
-                ("supportedExtension".into(), vec!["1.3.6.1.4.1.4203.1.11.3".into()]),
+                (
+                    "supportedExtension".into(),
+                    vec!["1.3.6.1.4.1.4203.1.11.3".into()],
+                ),
             ],
         }
     }
 
     fn suffix_entry(&self) -> Entry {
         let (a, v) = &self.base_parsed[0];
-        let oc: &[&str] = if a == "dc" { &["top", "domain", "dcObject"] } else { &["top", "organization"] };
-        let first = self.base.split(',').next().unwrap_or("").split_once('=').map(|x| x.1.trim().to_string()).unwrap_or(v.clone());
-        Entry { dn: self.base.clone(), attrs: vec![("objectClass".into(), oc.iter().map(|s| s.to_string()).collect()), (a.clone(), vec![first])] }
+        let oc: &[&str] = if a == "dc" {
+            &["top", "domain", "dcObject"]
+        } else {
+            &["top", "organization"]
+        };
+        let first = self
+            .base
+            .split(',')
+            .next()
+            .unwrap_or("")
+            .split_once('=')
+            .map(|x| x.1.trim().to_string())
+            .unwrap_or(v.clone());
+        Entry {
+            dn: self.base.clone(),
+            attrs: vec![
+                (
+                    "objectClass".into(),
+                    oc.iter().map(|s| s.to_string()).collect(),
+                ),
+                (a.clone(), vec![first]),
+            ],
+        }
     }
 
     fn ou_entry(&self, ou: &str) -> Entry {
         Entry {
             dn: format!("ou={ou},{}", self.base),
-            attrs: vec![("objectClass".into(), vec!["top".into(), "organizationalUnit".into()]), ("ou".into(), vec![ou.into()])],
+            attrs: vec![
+                (
+                    "objectClass".into(),
+                    vec!["top".into(), "organizationalUnit".into()],
+                ),
+                ("ou".into(), vec![ou.into()]),
+            ],
         }
     }
 
     fn user_entry(&self, u: &User, groups: &[String]) -> Entry {
         let display = u.name.clone().unwrap_or_else(|| u.username.clone());
-        let sn = display.split_whitespace().last().unwrap_or(&u.username).to_string();
+        let sn = display
+            .split_whitespace()
+            .last()
+            .unwrap_or(&u.username)
+            .to_string();
         let mut attrs: Vec<(String, Vec<String>)> = vec![
-            ("objectClass".into(), ["top", "person", "organizationalPerson", "inetOrgPerson"].iter().map(|s| s.to_string()).collect()),
+            (
+                "objectClass".into(),
+                ["top", "person", "organizationalPerson", "inetOrgPerson"]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect(),
+            ),
             ("uid".into(), vec![u.username.clone()]),
             ("cn".into(), vec![display.clone()]),
             ("sn".into(), vec![sn]),
@@ -206,17 +272,31 @@ impl Directory {
             attrs.push(("mail".into(), vec![m.clone()]));
         }
         if !groups.is_empty() {
-            attrs.push(("memberOf".into(), groups.iter().map(|g| self.group_dn(g)).collect()));
+            attrs.push((
+                "memberOf".into(),
+                groups.iter().map(|g| self.group_dn(g)).collect(),
+            ));
         }
-        Entry { dn: self.user_dn(&u.username), attrs }
+        Entry {
+            dn: self.user_dn(&u.username),
+            attrs,
+        }
     }
 
     /// Entries a bound user may see, and whether that user is a reader.
     pub fn visible(&self, provider: &Provider, v: &User) -> (Vec<Entry>, bool) {
         let users = provider.db.list_users().unwrap_or_default();
         let groups = provider.db.list_groups().unwrap_or_default();
-        let is_reader = groups.iter().any(|(g, m)| *g == self.reader_group && m.contains(&v.id));
-        let memberships = |uid: &str| -> Vec<String> { groups.iter().filter(|(_, m)| m.iter().any(|x| x == uid)).map(|(g, _)| g.clone()).collect() };
+        let is_reader = groups
+            .iter()
+            .any(|(g, m)| *g == self.reader_group && m.contains(&v.id));
+        let memberships = |uid: &str| -> Vec<String> {
+            groups
+                .iter()
+                .filter(|(_, m)| m.iter().any(|x| x == uid))
+                .map(|(g, _)| g.clone())
+                .collect()
+        };
         let mut out = Vec::new();
         if is_reader {
             out.push(self.suffix_entry());
@@ -226,16 +306,26 @@ impl Directory {
                 out.push(self.user_entry(u, &memberships(&u.id)));
             }
             for (g, members) in &groups {
-                let dns: Vec<String> = members.iter().filter_map(|id| users.iter().find(|u| u.id == *id && !u.disabled)).map(|u| self.user_dn(&u.username)).collect();
+                let dns: Vec<String> = members
+                    .iter()
+                    .filter_map(|id| users.iter().find(|u| u.id == *id && !u.disabled))
+                    .map(|u| self.user_dn(&u.username))
+                    .collect();
                 let mut attrs = vec![
-                    ("objectClass".into(), vec!["top".to_string(), "groupOfNames".to_string()]),
+                    (
+                        "objectClass".into(),
+                        vec!["top".to_string(), "groupOfNames".to_string()],
+                    ),
                     ("cn".into(), vec![g.clone()]),
                     ("entryUUID".into(), vec![uuid_for("group", g)]),
                 ];
                 if !dns.is_empty() {
                     attrs.push(("member".into(), dns));
                 }
-                out.push(Entry { dn: self.group_dn(g), attrs });
+                out.push(Entry {
+                    dn: self.group_dn(g),
+                    attrs,
+                });
             }
         } else {
             out.push(self.user_entry(v, &memberships(&v.id)));
@@ -244,14 +334,25 @@ impl Directory {
     }
 
     /// Distinguished names that exist as search bases for this viewer.
-    fn base_exists(&self, base: &[(String, String)], entries: &[Entry], viewer_is_reader: bool) -> bool {
+    fn base_exists(
+        &self,
+        base: &[(String, String)],
+        entries: &[Entry],
+        viewer_is_reader: bool,
+    ) -> bool {
         if viewer_is_reader {
-            return entries.iter().any(|e| parse_dn(&e.dn).as_deref() == Some(base));
+            return entries
+                .iter()
+                .any(|e| parse_dn(&e.dn).as_deref() == Some(base));
         }
         // Ordinary users: the suffix, the users container and themselves.
         base == self.base_parsed.as_slice()
-            || (base.len() == self.base_parsed.len() + 1 && base[1..] == self.base_parsed[..] && base[0] == ("ou".into(), "users".into()))
-            || entries.iter().any(|e| parse_dn(&e.dn).as_deref() == Some(base))
+            || (base.len() == self.base_parsed.len() + 1
+                && base[1..] == self.base_parsed[..]
+                && base[0] == ("ou".into(), "users".into()))
+            || entries
+                .iter()
+                .any(|e| parse_dn(&e.dn).as_deref() == Some(base))
     }
 }
 
@@ -280,7 +381,10 @@ pub fn parse_filter(t: Tlv<'_>, depth: usize) -> Result<Filter, BerError> {
         if kids.len() != 2 {
             return Err(BerError::Invalid("assertion"));
         }
-        Ok((utf8(kids[0].content)?.to_string(), utf8(kids[1].content)?.to_string()))
+        Ok((
+            utf8(kids[0].content)?.to_string(),
+            utf8(kids[1].content)?.to_string(),
+        ))
     };
     Ok(match t.id {
         0xA0 | 0xA1 => {
@@ -288,10 +392,26 @@ pub fn parse_filter(t: Tlv<'_>, depth: usize) -> Result<Filter, BerError> {
             if kids.is_empty() || kids.len() > 256 {
                 return Err(BerError::Invalid("filter set size"));
             }
-            let subs = kids.into_iter().map(|k| parse_filter(k, depth + 1)).collect::<Result<Vec<_>, _>>()?;
-            if t.id == 0xA0 { Filter::And(subs) } else { Filter::Or(subs) }
+            let subs = kids
+                .into_iter()
+                .map(|k| parse_filter(k, depth + 1))
+                .collect::<Result<Vec<_>, _>>()?;
+            if t.id == 0xA0 {
+                Filter::And(subs)
+            } else {
+                Filter::Or(subs)
+            }
         }
-        0xA2 => Filter::Not(Box::new(parse_filter(parse(t.content).and_then(|(k, rest)| if rest.is_empty() { Ok(k) } else { Err(BerError::Invalid("not")) })?, depth + 1)?)),
+        0xA2 => Filter::Not(Box::new(parse_filter(
+            parse(t.content).and_then(|(k, rest)| {
+                if rest.is_empty() {
+                    Ok(k)
+                } else {
+                    Err(BerError::Invalid("not"))
+                }
+            })?,
+            depth + 1,
+        )?)),
         0xA3 | 0xA8 => {
             let (a, v) = ava(t.content)?;
             Filter::Eq(a, v)
@@ -329,7 +449,9 @@ pub fn parse_filter(t: Tlv<'_>, depth: usize) -> Result<Filter, BerError> {
 }
 
 fn vals(e: &Entry, attr: &str) -> Vec<String> {
-    e.get(attr).map(|v| v.iter().map(|s| s.to_lowercase()).collect()).unwrap_or_default()
+    e.get(attr)
+        .map(|v| v.iter().map(|s| s.to_lowercase()).collect())
+        .unwrap_or_default()
 }
 
 pub fn eval(f: &Filter, e: &Entry) -> bool {
@@ -338,8 +460,12 @@ pub fn eval(f: &Filter, e: &Entry) -> bool {
         Filter::Or(v) => v.iter().any(|x| eval(x, e)),
         Filter::Not(x) => !eval(x, e),
         Filter::Eq(a, v) => vals(e, a).contains(&v.to_lowercase()),
-        Filter::Ge(a, v) => vals(e, a).iter().any(|x| x.as_str() >= v.to_lowercase().as_str()),
-        Filter::Le(a, v) => vals(e, a).iter().any(|x| x.as_str() <= v.to_lowercase().as_str()),
+        Filter::Ge(a, v) => vals(e, a)
+            .iter()
+            .any(|x| x.as_str() >= v.to_lowercase().as_str()),
+        Filter::Le(a, v) => vals(e, a)
+            .iter()
+            .any(|x| x.as_str() <= v.to_lowercase().as_str()),
         Filter::Present(a) => !vals(e, a).is_empty(),
         Filter::Sub(a, init, any, fin) => vals(e, a).iter().any(|val| {
             let mut rest = val.as_str();
@@ -357,7 +483,8 @@ pub fn eval(f: &Filter, e: &Entry) -> bool {
                     None => return false,
                 }
             }
-            fin.as_ref().is_none_or(|f| rest.ends_with(&f.to_lowercase()))
+            fin.as_ref()
+                .is_none_or(|f| rest.ends_with(&f.to_lowercase()))
         }),
         Filter::Unsupported => false,
     }
@@ -378,7 +505,14 @@ pub enum Outcome {
 }
 
 fn result(op: u8, code: i64, diag: &str) -> Vec<u8> {
-    tlv(op, &concat(&[enc_int(0x0A, code), octets(0x04, b""), octets(0x04, diag.as_bytes())]))
+    tlv(
+        op,
+        &concat(&[
+            enc_int(0x0A, code),
+            octets(0x04, b""),
+            octets(0x04, diag.as_bytes()),
+        ]),
+    )
 }
 
 fn message(id: i64, op: Vec<u8>) -> Vec<u8> {
@@ -387,7 +521,11 @@ fn message(id: i64, op: Vec<u8>) -> Vec<u8> {
 
 impl Session {
     pub fn new(provider: Arc<Provider>, dir: Arc<Directory>) -> Session {
-        Session { provider, dir, bound: None }
+        Session {
+            provider,
+            dir,
+            bound: None,
+        }
     }
 
     /// Handles one complete message (a SEQUENCE).
@@ -398,7 +536,12 @@ impl Session {
                 // RFC 4511 4.1.1: notice of disconnection, then close.
                 let notice = tlv(
                     0x78,
-                    &concat(&[enc_int(0x0A, PROTOCOL_ERROR), octets(0x04, b""), octets(0x04, b"malformed message"), octets(0x8A, b"1.3.6.1.4.1.1466.20036")]),
+                    &concat(&[
+                        enc_int(0x0A, PROTOCOL_ERROR),
+                        octets(0x04, b""),
+                        octets(0x04, b"malformed message"),
+                        octets(0x8A, b"1.3.6.1.4.1.1466.20036"),
+                    ]),
                 );
                 Outcome::Close(vec![message(0, notice)])
             }
@@ -420,28 +563,57 @@ impl Session {
         }
         let op = kids[1];
         let critical = match kids.get(2) {
-            Some(c) if c.id == 0xA0 => children(c.content)?.iter().any(|ctl| children(ctl.content).map(|f| f.iter().any(|x| x.id == 0x01 && x.content == [0xff])).unwrap_or(true)),
+            Some(c) if c.id == 0xA0 => children(c.content)?.iter().any(|ctl| {
+                children(ctl.content)
+                    .map(|f| f.iter().any(|x| x.id == 0x01 && x.content == [0xff]))
+                    .unwrap_or(true)
+            }),
             Some(_) => return Err(BerError::Invalid("controls")),
             None => false,
         };
-        let reply = |ops: Vec<Vec<u8>>| Outcome::Reply(ops.into_iter().map(|o| message(id, o)).collect());
+        let reply =
+            |ops: Vec<Vec<u8>>| Outcome::Reply(ops.into_iter().map(|o| message(id, o)).collect());
         Ok(match op.id {
             0x60 => reply(vec![self.bind(op)?]),
             0x42 => Outcome::Close(vec![]),
             0x50 => Outcome::Reply(vec![]), // abandon: nothing to answer
             0x63 => {
                 if critical {
-                    return Ok(reply(vec![result(0x65, UNAVAILABLE_CRITICAL_EXTENSION, "critical controls are not supported")]));
+                    return Ok(reply(vec![result(
+                        0x65,
+                        UNAVAILABLE_CRITICAL_EXTENSION,
+                        "critical controls are not supported",
+                    )]));
                 }
                 reply(self.search(op)?)
             }
             0x77 => reply(vec![self.extended(op)?]),
             // modify, add, delete, modifyDN, compare: answer with the matching response type
-            0x66 => reply(vec![result(0x67, UNWILLING_TO_PERFORM, "this directory is read-only")]),
-            0x68 => reply(vec![result(0x69, UNWILLING_TO_PERFORM, "this directory is read-only")]),
-            0x4A => reply(vec![result(0x6B, UNWILLING_TO_PERFORM, "this directory is read-only")]),
-            0x6C => reply(vec![result(0x6D, UNWILLING_TO_PERFORM, "this directory is read-only")]),
-            0x6E => reply(vec![result(0x6F, UNWILLING_TO_PERFORM, "compare is not supported")]),
+            0x66 => reply(vec![result(
+                0x67,
+                UNWILLING_TO_PERFORM,
+                "this directory is read-only",
+            )]),
+            0x68 => reply(vec![result(
+                0x69,
+                UNWILLING_TO_PERFORM,
+                "this directory is read-only",
+            )]),
+            0x4A => reply(vec![result(
+                0x6B,
+                UNWILLING_TO_PERFORM,
+                "this directory is read-only",
+            )]),
+            0x6C => reply(vec![result(
+                0x6D,
+                UNWILLING_TO_PERFORM,
+                "this directory is read-only",
+            )]),
+            0x6E => reply(vec![result(
+                0x6F,
+                UNWILLING_TO_PERFORM,
+                "compare is not supported",
+            )]),
             _ => return Err(BerError::Invalid("unknown operation")),
         })
     }
@@ -454,7 +626,11 @@ impl Session {
         // A failed or repeated bind always ends the previous authentication.
         self.bound = None;
         if int_value(f[0].content)? != 3 {
-            return Ok(result(0x61, PROTOCOL_ERROR, "only LDAP version 3 is supported"));
+            return Ok(result(
+                0x61,
+                PROTOCOL_ERROR,
+                "only LDAP version 3 is supported",
+            ));
         }
         let name = utf8(f[1].content)?;
         match f[2].id {
@@ -464,40 +640,74 @@ impl Session {
                     return Ok(result(0x61, SUCCESS, "")); // anonymous
                 }
                 if password.is_empty() {
-                    return Ok(result(0x61, UNWILLING_TO_PERFORM, "unauthenticated bind is not allowed"));
+                    return Ok(result(
+                        0x61,
+                        UNWILLING_TO_PERFORM,
+                        "unauthenticated bind is not allowed",
+                    ));
                 }
                 let Some(username) = self.dir.username_from_dn(name) else {
                     if parse_dn(name).is_none() {
                         return Ok(result(0x61, INVALID_DN_SYNTAX, "invalid DN syntax"));
                     }
                     // run the same work as for a real user so timing does not tell
-                    let _ = self.provider.authenticate("\u{0}unknown", &String::from_utf8_lossy(password));
+                    let _ = self
+                        .provider
+                        .authenticate("\u{0}unknown", &String::from_utf8_lossy(password));
                     return Ok(result(0x61, INVALID_CREDENTIALS, "invalid credentials"));
                 };
-                match self.provider.authenticate_combined(&username, &String::from_utf8_lossy(password)) {
+                match self
+                    .provider
+                    .authenticate_combined(&username, &String::from_utf8_lossy(password))
+                {
                     Ok(u) => {
                         self.bound = Some(u);
                         Ok(result(0x61, SUCCESS, ""))
                     }
-                    Err(AuthFailure::Invalid | AuthFailure::Locked | AuthFailure::NeedsCode(_)) => Ok(result(0x61, INVALID_CREDENTIALS, "invalid credentials")),
+                    Err(AuthFailure::Invalid | AuthFailure::Locked | AuthFailure::NeedsCode(_)) => {
+                        Ok(result(0x61, INVALID_CREDENTIALS, "invalid credentials"))
+                    }
                 }
             }
-            0xA3 => Ok(result(0x61, AUTH_METHOD_NOT_SUPPORTED, "SASL is not supported")),
-            _ => Ok(result(0x61, PROTOCOL_ERROR, "unknown authentication choice")),
+            0xA3 => Ok(result(
+                0x61,
+                AUTH_METHOD_NOT_SUPPORTED,
+                "SASL is not supported",
+            )),
+            _ => Ok(result(
+                0x61,
+                PROTOCOL_ERROR,
+                "unknown authentication choice",
+            )),
         }
     }
 
     fn extended(&mut self, op: Tlv<'_>) -> Result<Vec<u8>, BerError> {
         let f = children(op.content)?;
-        let oid = f.first().filter(|x| x.id == 0x80).ok_or(BerError::Invalid("extended request"))?;
+        let oid = f
+            .first()
+            .filter(|x| x.id == 0x80)
+            .ok_or(BerError::Invalid("extended request"))?;
         if utf8(oid.content)? == "1.3.6.1.4.1.4203.1.11.3" {
             let authz = match &self.bound {
                 Some(u) => format!("dn:{}", self.dir.user_dn(&u.username)),
                 None => String::new(),
             };
-            return Ok(tlv(0x78, &concat(&[enc_int(0x0A, SUCCESS), octets(0x04, b""), octets(0x04, b""), octets(0x8B, authz.as_bytes())])));
+            return Ok(tlv(
+                0x78,
+                &concat(&[
+                    enc_int(0x0A, SUCCESS),
+                    octets(0x04, b""),
+                    octets(0x04, b""),
+                    octets(0x8B, authz.as_bytes()),
+                ]),
+            ));
         }
-        Ok(result(0x78, UNWILLING_TO_PERFORM, "extended operation not supported (no StartTLS: use a trusted network)"))
+        Ok(result(
+            0x78,
+            UNWILLING_TO_PERFORM,
+            "extended operation not supported (no StartTLS: use a trusted network)",
+        ))
     }
 
     fn search(&mut self, op: Tlv<'_>) -> Result<Vec<Vec<u8>>, BerError> {
@@ -510,7 +720,10 @@ impl Session {
         let size_limit = int_value(f[3].content)?;
         let types_only = f[5].content == [0xff];
         let filter = parse_filter(f[6], 0)?;
-        let requested: Vec<String> = children(f[7].content)?.iter().map(|a| utf8(a.content).map(|s| s.to_string())).collect::<Result<_, _>>()?;
+        let requested: Vec<String> = children(f[7].content)?
+            .iter()
+            .map(|a| utf8(a.content).map(|s| s.to_string()))
+            .collect::<Result<_, _>>()?;
         if !(0..=2).contains(&scope) || size_limit < 0 {
             return Err(BerError::Invalid("search parameters"));
         }
@@ -532,12 +745,18 @@ impl Session {
         let Some(viewer) = self.bound.clone() else {
             return Ok(done(INSUFFICIENT_ACCESS, "bind first"));
         };
-        let Some(base) = parse_dn(base_s) else { return Ok(done(INVALID_DN_SYNTAX, "invalid DN syntax")) };
+        let Some(base) = parse_dn(base_s) else {
+            return Ok(done(INVALID_DN_SYNTAX, "invalid DN syntax"));
+        };
         let (entries, is_reader) = self.dir.visible(&self.provider, &viewer);
         if !self.dir.base_exists(&base, &entries, is_reader) {
             return Ok(done(NO_SUCH_OBJECT, "no such object"));
         }
-        let limit = if size_limit == 0 { MAX_SEARCH_ENTRIES } else { (size_limit as usize).min(MAX_SEARCH_ENTRIES) };
+        let limit = if size_limit == 0 {
+            MAX_SEARCH_ENTRIES
+        } else {
+            (size_limit as usize).min(MAX_SEARCH_ENTRIES)
+        };
         let mut out = Vec::new();
         let mut count = 0;
         let mut exceeded = false;
@@ -558,7 +777,15 @@ impl Session {
             count += 1;
             out.push(self.entry_message(e, &requested, types_only));
         }
-        out.push(result(0x65, if exceeded { SIZE_LIMIT_EXCEEDED } else { SUCCESS }, ""));
+        out.push(result(
+            0x65,
+            if exceeded {
+                SIZE_LIMIT_EXCEEDED
+            } else {
+                SUCCESS
+            },
+            "",
+        ));
         Ok(out)
     }
 
@@ -574,10 +801,20 @@ impl Session {
             if !include || values.is_empty() {
                 continue;
             }
-            let vs: Vec<Vec<u8>> = if types_only { vec![] } else { values.iter().map(|v| octets(0x04, v.as_bytes())).collect() };
-            attrs.push(tlv(0x30, &concat(&[octets(0x04, name.as_bytes()), tlv(0x31, &concat(&vs))])));
+            let vs: Vec<Vec<u8>> = if types_only {
+                vec![]
+            } else {
+                values.iter().map(|v| octets(0x04, v.as_bytes())).collect()
+            };
+            attrs.push(tlv(
+                0x30,
+                &concat(&[octets(0x04, name.as_bytes()), tlv(0x31, &concat(&vs))]),
+            ));
         }
-        tlv(0x64, &concat(&[octets(0x04, e.dn.as_bytes()), tlv(0x30, &concat(&attrs))]))
+        tlv(
+            0x64,
+            &concat(&[octets(0x04, e.dn.as_bytes()), tlv(0x30, &concat(&attrs))]),
+        )
     }
 }
 
@@ -655,7 +892,11 @@ async fn connection(mut stream: tokio::net::TcpStream, mut session: Session) {
             }
             _ => {}
         }
-        let limit = if first { FIRST_MESSAGE_TIMEOUT } else { IDLE_TIMEOUT };
+        let limit = if first {
+            FIRST_MESSAGE_TIMEOUT
+        } else {
+            IDLE_TIMEOUT
+        };
         match tokio::time::timeout(limit, stream.read(&mut chunk)).await {
             Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return,
             Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
@@ -666,6 +907,14 @@ async fn connection(mut stream: tokio::net::TcpStream, mut session: Session) {
 fn session_notice() -> Vec<u8> {
     message(
         0,
-        tlv(0x78, &concat(&[enc_int(0x0A, PROTOCOL_ERROR), octets(0x04, b""), octets(0x04, b"malformed message"), octets(0x8A, b"1.3.6.1.4.1.1466.20036")])),
+        tlv(
+            0x78,
+            &concat(&[
+                enc_int(0x0A, PROTOCOL_ERROR),
+                octets(0x04, b""),
+                octets(0x04, b"malformed message"),
+                octets(0x8A, b"1.3.6.1.4.1.1466.20036"),
+            ]),
+        ),
     )
 }

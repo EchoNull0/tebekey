@@ -27,7 +27,11 @@ pub fn code_for_step(secret: &[u8], step: i64) -> String {
     let mac = hmac_sha1(secret, &(step as u64).to_be_bytes());
     let off = (mac[19] & 0x0f) as usize;
     let bin = u32::from_be_bytes([mac[off] & 0x7f, mac[off + 1], mac[off + 2], mac[off + 3]]);
-    format!("{:0width$}", bin % 10u32.pow(DIGITS), width = DIGITS as usize)
+    format!(
+        "{:0width$}",
+        bin % 10u32.pow(DIGITS),
+        width = DIGITS as usize
+    )
 }
 
 pub fn step_at(now: i64) -> i64 {
@@ -87,19 +91,34 @@ mod tests {
     fn rfc4226_hmac_vectors() {
         // RFC 2202 test case 1 and 2
         let mac = hmac_sha1(&[0x0b; 20], b"Hi There");
-        assert_eq!(mac.iter().map(|b| format!("{b:02x}")).collect::<String>(), "b617318655057264e28bc0b6fb378c8ef146be00");
+        assert_eq!(
+            mac.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "b617318655057264e28bc0b6fb378c8ef146be00"
+        );
         let mac = hmac_sha1(b"Jefe", b"what do ya want for nothing?");
-        assert_eq!(mac.iter().map(|b| format!("{b:02x}")).collect::<String>(), "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79");
+        assert_eq!(
+            mac.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79"
+        );
         // key longer than the block size
-        let mac = hmac_sha1(&[0xaa; 80], b"Test Using Larger Than Block-Size Key - Hash Key First");
-        assert_eq!(mac.iter().map(|b| format!("{b:02x}")).collect::<String>(), "aa4ae5e15272d00e95705637ce8a3b55ed402112");
+        let mac = hmac_sha1(
+            &[0xaa; 80],
+            b"Test Using Larger Than Block-Size Key - Hash Key First",
+        );
+        assert_eq!(
+            mac.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "aa4ae5e15272d00e95705637ce8a3b55ed402112"
+        );
     }
 
     #[test]
     fn rfc4226_hotp_values() {
         // RFC 4226 appendix D, secret "12345678901234567890"
         let s = b"12345678901234567890";
-        let want = ["755224", "287082", "359152", "969429", "338314", "254676", "287922", "162583", "399871", "520489"];
+        let want = [
+            "755224", "287082", "359152", "969429", "338314", "254676", "287922", "162583",
+            "399871", "520489",
+        ];
         for (i, w) in want.iter().enumerate() {
             assert_eq!(code_for_step(s, i as i64), *w);
         }
@@ -109,7 +128,14 @@ mod tests {
     fn rfc6238_sha1_vectors() {
         // RFC 6238 appendix B (SHA-1, 8 digits there; the last 6 digits match ours)
         let s = b"12345678901234567890";
-        for (t, code8) in [(59i64, "94287082"), (1111111109, "07081804"), (1111111111, "14050471"), (1234567890, "89005924"), (2000000000, "69279037"), (20000000000, "65353130")] {
+        for (t, code8) in [
+            (59i64, "94287082"),
+            (1111111109, "07081804"),
+            (1111111111, "14050471"),
+            (1234567890, "89005924"),
+            (2000000000, "69279037"),
+            (20000000000, "65353130"),
+        ] {
             assert_eq!(code_for_step(s, step_at(t)), code8[2..], "t={t}");
         }
     }
@@ -120,10 +146,22 @@ mod tests {
         let now = 1111111109;
         let c = code_for_step(s, step_at(now));
         assert_eq!(check(s, &c, now), Some(step_at(now)));
-        assert_eq!(check(s, &c, now + 30), Some(step_at(now)), "previous step still accepted");
-        assert_eq!(check(s, &c, now - 30), Some(step_at(now)), "next step accepted (clock skew)");
+        assert_eq!(
+            check(s, &c, now + 30),
+            Some(step_at(now)),
+            "previous step still accepted"
+        );
+        assert_eq!(
+            check(s, &c, now - 30),
+            Some(step_at(now)),
+            "next step accepted (clock skew)"
+        );
         assert_eq!(check(s, &c, now + 95), None);
-        assert_eq!(check(s, &format!(" {} {}", &c[..3], &c[3..]), now), Some(step_at(now)), "spaces allowed");
+        assert_eq!(
+            check(s, &format!(" {} {}", &c[..3], &c[3..]), now),
+            Some(step_at(now)),
+            "spaces allowed"
+        );
         assert_eq!(check(s, "12345", now), None);
         assert_eq!(check(s, "abcdef", now), None);
         assert_eq!(check(s, "", now), None);

@@ -141,7 +141,9 @@ pub fn valid_username(n: &str) -> bool {
     !b.is_empty()
         && b.len() <= 64
         && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
-        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-' | b'@'))
+        && b.iter().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-' | b'@')
+        })
 }
 
 type Res<T> = Result<T, String>;
@@ -161,10 +163,18 @@ impl Db {
     }
 
     fn init(mut conn: Connection) -> Res<Db> {
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;").map_err(e)?;
-        conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)").map_err(e)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
+        )
+        .map_err(e)?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
+            .map_err(e)?;
         let current: i64 = conn
-            .query_row("SELECT COALESCE(MAX(version), 0) FROM schema_version", [], |r| r.get(0))
+            .query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+                [],
+                |r| r.get(0),
+            )
             .map_err(e)?;
         if current as usize > MIGRATIONS.len() {
             return Err(format!(
@@ -175,10 +185,17 @@ impl Db {
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
             let tx = conn.transaction().map_err(e)?;
             tx.execute_batch(sql).map_err(e)?;
-            tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [i as i64 + 1]).map_err(e)?;
+            tx.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                [i as i64 + 1],
+            )
+            .map_err(e)?;
             tx.commit().map_err(e)?;
         }
-        Ok(Db { conn: Mutex::new(conn), vault: None })
+        Ok(Db {
+            conn: Mutex::new(conn),
+            vault: None,
+        })
     }
 
     /// Secrets (signing keys, TOTP secrets) written from now on are encrypted
@@ -210,8 +227,12 @@ impl Db {
         ];
         for (table, col, idcol, prefix) in jobs {
             let rows: Vec<(String, Vec<u8>)> = {
-                let mut st = tx.prepare(&format!("SELECT CAST({idcol} AS TEXT), {col} FROM {table}")).map_err(e)?;
-                let it = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
+                let mut st = tx
+                    .prepare(&format!("SELECT CAST({idcol} AS TEXT), {col} FROM {table}"))
+                    .map_err(e)?;
+                let it = st
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map_err(e)?;
                 it.collect::<Result<_, _>>().map_err(e)?
             };
             for (id, val) in rows {
@@ -219,7 +240,11 @@ impl Db {
                     continue;
                 }
                 let sealed = v.seal(&format!("{prefix}{id}"), &val);
-                tx.execute(&format!("UPDATE {table} SET {col} = ?1 WHERE CAST({idcol} AS TEXT) = ?2"), params![sealed, id]).map_err(e)?;
+                tx.execute(
+                    &format!("UPDATE {table} SET {col} = ?1 WHERE CAST({idcol} AS TEXT) = ?2"),
+                    params![sealed, id],
+                )
+                .map_err(e)?;
                 n += 1;
             }
         }
@@ -234,7 +259,10 @@ impl Db {
     // signing keys: newest active key signs, all keys are published.
     pub fn insert_key(&self, kid: &str, der: &[u8], now: i64) -> Res<()> {
         self.c()
-            .execute("INSERT INTO signing_keys (kid, der, created, active) VALUES (?1, ?2, ?3, 1)", params![kid, self.seal(&format!("signing_keys:der:{kid}"), der), now])
+            .execute(
+                "INSERT INTO signing_keys (kid, der, created, active) VALUES (?1, ?2, ?3, 1)",
+                params![kid, self.seal(&format!("signing_keys:der:{kid}"), der), now],
+            )
             .map_err(e)?;
         Ok(())
     }
@@ -242,13 +270,39 @@ impl Db {
     /// (kid, der, created), newest first.
     pub fn keys(&self) -> Res<Vec<(String, Vec<u8>, i64)>> {
         let c = self.c();
-        let mut st = c.prepare("SELECT kid, der, created FROM signing_keys ORDER BY created DESC, rowid DESC").map_err(e)?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, i64>(2)?))).map_err(e)?;
+        let mut st = c
+            .prepare("SELECT kid, der, created FROM signing_keys ORDER BY created DESC, rowid DESC")
+            .map_err(e)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Vec<u8>>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(e)?;
         let raw: Vec<(String, Vec<u8>, i64)> = rows.collect::<Result<_, _>>().map_err(e)?;
-        raw.into_iter().map(|(kid, der, created)| Ok((kid.clone(), self.open_secret(&format!("signing_keys:der:{kid}"), &der)?, created))).collect()
+        raw.into_iter()
+            .map(|(kid, der, created)| {
+                Ok((
+                    kid.clone(),
+                    self.open_secret(&format!("signing_keys:der:{kid}"), &der)?,
+                    created,
+                ))
+            })
+            .collect()
     }
 
-    pub fn create_user(&self, id: &str, username: &str, password_hash: &str, email: Option<&str>, name: Option<&str>, now: i64) -> Res<()> {
+    pub fn create_user(
+        &self,
+        id: &str,
+        username: &str,
+        password_hash: &str,
+        email: Option<&str>,
+        name: Option<&str>,
+        now: i64,
+    ) -> Res<()> {
         if !valid_username(username) {
             return Err("user names are 1-64 characters: lower-case letters, digits, . _ - @ (starting with a letter or digit)".into());
         }
@@ -262,7 +316,14 @@ impl Db {
     }
 
     fn user_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
-        Ok(User { id: r.get(0)?, username: r.get(1)?, password_hash: r.get(2)?, email: r.get(3)?, name: r.get(4)?, disabled: r.get::<_, i64>(5)? != 0 })
+        Ok(User {
+            id: r.get(0)?,
+            username: r.get(1)?,
+            password_hash: r.get(2)?,
+            email: r.get(3)?,
+            name: r.get(4)?,
+            disabled: r.get::<_, i64>(5)? != 0,
+        })
     }
 
     pub fn user_by_name(&self, username: &str) -> Res<Option<User>> {
@@ -347,9 +408,18 @@ impl Db {
             .map_err(e)
     }
 
-    pub fn insert_session(&self, hash: &str, user_id: &str, auth_time: i64, expires: i64) -> Res<()> {
+    pub fn insert_session(
+        &self,
+        hash: &str,
+        user_id: &str,
+        auth_time: i64,
+        expires: i64,
+    ) -> Res<()> {
         self.c()
-            .execute("INSERT INTO sessions (hash, user_id, auth_time, expires) VALUES (?1, ?2, ?3, ?4)", params![hash, user_id, auth_time, expires])
+            .execute(
+                "INSERT INTO sessions (hash, user_id, auth_time, expires) VALUES (?1, ?2, ?3, ?4)",
+                params![hash, user_id, auth_time, expires],
+            )
             .map_err(e)?;
         Ok(())
     }
@@ -359,7 +429,12 @@ impl Db {
             .query_row(
                 "SELECT user_id, auth_time FROM sessions WHERE hash = ?1 AND expires > ?2",
                 params![hash, now],
-                |r| Ok(Session { user_id: r.get(0)?, auth_time: r.get(1)? }),
+                |r| {
+                    Ok(Session {
+                        user_id: r.get(0)?,
+                        auth_time: r.get(1)?,
+                    })
+                },
             )
             .optional()
             .map_err(e)
@@ -386,12 +461,16 @@ impl Db {
             .map_err(e)
     }
 
-
     // ---- management ----
 
     pub fn set_password(&self, username: &str, password_hash: &str) -> Res<bool> {
         let c = self.c();
-        let n = c.execute("UPDATE users SET password_hash = ?1 WHERE username = ?2", params![password_hash, username]).map_err(e)?;
+        let n = c
+            .execute(
+                "UPDATE users SET password_hash = ?1 WHERE username = ?2",
+                params![password_hash, username],
+            )
+            .map_err(e)?;
         if n > 0 {
             Self::revoke_user_inner(&c, username)?;
         }
@@ -400,7 +479,12 @@ impl Db {
 
     pub fn set_disabled(&self, username: &str, disabled: bool) -> Res<bool> {
         let c = self.c();
-        let n = c.execute("UPDATE users SET disabled = ?1 WHERE username = ?2", params![disabled as i64, username]).map_err(e)?;
+        let n = c
+            .execute(
+                "UPDATE users SET disabled = ?1 WHERE username = ?2",
+                params![disabled as i64, username],
+            )
+            .map_err(e)?;
         if n > 0 && disabled {
             Self::revoke_user_inner(&c, username)?;
         }
@@ -410,7 +494,13 @@ impl Db {
     /// Ends every session and token of a user.
     fn revoke_user_inner(c: &Connection, username: &str) -> Res<()> {
         for t in ["sessions", "access_tokens", "refresh_tokens", "mfa_pending"] {
-            c.execute(&format!("DELETE FROM {t} WHERE user_id = (SELECT id FROM users WHERE username = ?1)"), [username]).map_err(e)?;
+            c.execute(
+                &format!(
+                    "DELETE FROM {t} WHERE user_id = (SELECT id FROM users WHERE username = ?1)"
+                ),
+                [username],
+            )
+            .map_err(e)?;
         }
         Ok(())
     }
@@ -424,13 +514,20 @@ impl Db {
 
     pub fn list_clients(&self) -> Res<Vec<String>> {
         let c = self.c();
-        let mut st = c.prepare("SELECT client_id FROM clients ORDER BY client_id").map_err(e)?;
+        let mut st = c
+            .prepare("SELECT client_id FROM clients ORDER BY client_id")
+            .map_err(e)?;
         let rows = st.query_map([], |r| r.get(0)).map_err(e)?;
         rows.collect::<Result<_, _>>().map_err(e)
     }
 
     pub fn create_group(&self, name: &str, now: i64) -> Res<()> {
-        self.c().execute("INSERT INTO groups (name, created) VALUES (?1, ?2)", params![name, now]).map_err(|er| format!("cannot create group: {er}"))?;
+        self.c()
+            .execute(
+                "INSERT INTO groups (name, created) VALUES (?1, ?2)",
+                params![name, now],
+            )
+            .map_err(|er| format!("cannot create group: {er}"))?;
         Ok(())
     }
 
@@ -464,7 +561,11 @@ impl Db {
     pub fn list_groups(&self) -> Res<Vec<(String, Vec<String>)>> {
         let c = self.c();
         let mut st = c.prepare("SELECT g.name, m.user_id FROM groups g LEFT JOIN memberships m ON m.group_name = g.name ORDER BY g.name, m.user_id").map_err(e)?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))).map_err(e)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })
+            .map_err(e)?;
         let mut out: Vec<(String, Vec<String>)> = Vec::new();
         for row in rows {
             let (g, u) = row.map_err(e)?;
@@ -480,7 +581,9 @@ impl Db {
 
     pub fn groups_of(&self, user_id: &str) -> Res<Vec<String>> {
         let c = self.c();
-        let mut st = c.prepare("SELECT group_name FROM memberships WHERE user_id = ?1 ORDER BY group_name").map_err(e)?;
+        let mut st = c
+            .prepare("SELECT group_name FROM memberships WHERE user_id = ?1 ORDER BY group_name")
+            .map_err(e)?;
         let rows = st.query_map([user_id], |r| r.get(0)).map_err(e)?;
         rows.collect::<Result<_, _>>().map_err(e)
     }
@@ -499,7 +602,12 @@ impl Db {
 
     /// Marks the token used (rotation). A second presentation of the same
     /// token revokes the whole family: it means the token leaked.
-    pub fn use_refresh(&self, hash: &str, now: i64, check: &dyn Fn(&RefreshToken) -> bool) -> Res<RefreshLookup> {
+    pub fn use_refresh(
+        &self,
+        hash: &str,
+        now: i64,
+        check: &dyn Fn(&RefreshToken) -> bool,
+    ) -> Res<RefreshLookup> {
         let mut c = self.c();
         let tx = c.transaction().map_err(e)?;
         let row = tx
@@ -513,13 +621,15 @@ impl Db {
         let out = match row {
             None => RefreshLookup::NotFound,
             Some((t, _, used)) if used != 0 => {
-                tx.execute("DELETE FROM refresh_tokens WHERE family = ?1", [&t.family]).map_err(e)?;
+                tx.execute("DELETE FROM refresh_tokens WHERE family = ?1", [&t.family])
+                    .map_err(e)?;
                 RefreshLookup::Reused
             }
             Some((_, expires, _)) if expires <= now => RefreshLookup::NotFound,
             Some((t, _, _)) if !check(&t) => RefreshLookup::Rejected(t),
             Some((t, _, _)) => {
-                tx.execute("UPDATE refresh_tokens SET used = 1 WHERE hash = ?1", [hash]).map_err(e)?;
+                tx.execute("UPDATE refresh_tokens SET used = 1 WHERE hash = ?1", [hash])
+                    .map_err(e)?;
                 RefreshLookup::Ok(t)
             }
         };
@@ -528,20 +638,37 @@ impl Db {
     }
 
     pub fn revoke_refresh_family(&self, family: &str) -> Res<()> {
-        self.c().execute("DELETE FROM refresh_tokens WHERE family = ?1", [family]).map_err(e)?;
+        self.c()
+            .execute("DELETE FROM refresh_tokens WHERE family = ?1", [family])
+            .map_err(e)?;
         Ok(())
     }
 
     pub fn saml_key(&self) -> Res<Option<(Vec<u8>, Vec<u8>)>> {
-        let row: Option<(Vec<u8>, Vec<u8>)> = self.c().query_row("SELECT der, cert FROM saml_signing WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(e)?;
-        row.map(|(der, cert)| Ok((self.open_secret("saml_signing:der:1", &der)?, cert))).transpose()
+        let row: Option<(Vec<u8>, Vec<u8>)> = self
+            .c()
+            .query_row("SELECT der, cert FROM saml_signing WHERE id = 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+            .map_err(e)?;
+        row.map(|(der, cert)| Ok((self.open_secret("saml_signing:der:1", &der)?, cert)))
+            .transpose()
     }
 
     /// Stores the key unless one is already there; returns whichever is stored.
     pub fn set_saml_key(&self, der: &[u8], cert: &[u8], now: i64) -> Res<(Vec<u8>, Vec<u8>)> {
         let c = self.c();
-        c.execute("INSERT OR IGNORE INTO saml_signing (id, der, cert, created) VALUES (1, ?1, ?2, ?3)", params![self.seal("saml_signing:der:1", der), cert, now]).map_err(e)?;
-        let (stored, cert): (Vec<u8>, Vec<u8>) = c.query_row("SELECT der, cert FROM saml_signing WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
+        c.execute(
+            "INSERT OR IGNORE INTO saml_signing (id, der, cert, created) VALUES (1, ?1, ?2, ?3)",
+            params![self.seal("saml_signing:der:1", der), cert, now],
+        )
+        .map_err(e)?;
+        let (stored, cert): (Vec<u8>, Vec<u8>) = c
+            .query_row("SELECT der, cert FROM saml_signing WHERE id = 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .map_err(e)?;
         Ok((self.open_secret("saml_signing:der:1", &stored)?, cert))
     }
 
@@ -578,7 +705,9 @@ impl Db {
 
     pub fn list_sps(&self) -> Res<Vec<String>> {
         let c = self.c();
-        let mut st = c.prepare("SELECT entity_id FROM service_providers ORDER BY entity_id").map_err(e)?;
+        let mut st = c
+            .prepare("SELECT entity_id FROM service_providers ORDER BY entity_id")
+            .map_err(e)?;
         let rows = st.query_map([], |r| r.get(0)).map_err(e)?;
         rows.collect::<Result<_, _>>().map_err(e)
     }
@@ -587,7 +716,15 @@ impl Db {
 
     /// Enables TOTP for a user (replacing any earlier secret). False if no such user.
     pub fn set_totp(&self, username: &str, secret: &[u8], now: i64) -> Res<bool> {
-        let id: Option<String> = self.c().query_row("SELECT id FROM users WHERE username = ?1", [username], |r| r.get(0)).optional().map_err(e)?;
+        let id: Option<String> = self
+            .c()
+            .query_row(
+                "SELECT id FROM users WHERE username = ?1",
+                [username],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(e)?;
         let Some(id) = id else { return Ok(false) };
         self.c()
             .execute(
@@ -599,23 +736,49 @@ impl Db {
     }
 
     pub fn remove_totp(&self, username: &str) -> Res<bool> {
-        let n = self.c().execute("DELETE FROM user_totp WHERE user_id = (SELECT id FROM users WHERE username = ?1)", [username]).map_err(e)?;
+        let n = self
+            .c()
+            .execute(
+                "DELETE FROM user_totp WHERE user_id = (SELECT id FROM users WHERE username = ?1)",
+                [username],
+            )
+            .map_err(e)?;
         Ok(n > 0)
     }
 
     pub fn totp_secret(&self, user_id: &str) -> Res<Option<Vec<u8>>> {
-        let raw: Option<Vec<u8>> = self.c().query_row("SELECT secret FROM user_totp WHERE user_id = ?1", [user_id], |r| r.get(0)).optional().map_err(e)?;
-        raw.map(|v| self.open_secret(&format!("user_totp:secret:{user_id}"), &v)).transpose()
+        let raw: Option<Vec<u8>> = self
+            .c()
+            .query_row(
+                "SELECT secret FROM user_totp WHERE user_id = ?1",
+                [user_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(e)?;
+        raw.map(|v| self.open_secret(&format!("user_totp:secret:{user_id}"), &v))
+            .transpose()
     }
 
     /// Records that `step` was used; false if that step (or a later one) was already used: a replay.
     pub fn use_totp_step(&self, user_id: &str, step: i64) -> Res<bool> {
-        let n = self.c().execute("UPDATE user_totp SET last_step = ?1 WHERE user_id = ?2 AND last_step < ?1", params![step, user_id]).map_err(e)?;
+        let n = self
+            .c()
+            .execute(
+                "UPDATE user_totp SET last_step = ?1 WHERE user_id = ?2 AND last_step < ?1",
+                params![step, user_id],
+            )
+            .map_err(e)?;
         Ok(n == 1)
     }
 
     pub fn create_mfa(&self, hash: &str, user_id: &str, expires: i64) -> Res<()> {
-        self.c().execute("INSERT INTO mfa_pending (hash, user_id, expires) VALUES (?1, ?2, ?3)", params![hash, user_id, expires]).map_err(e)?;
+        self.c()
+            .execute(
+                "INSERT INTO mfa_pending (hash, user_id, expires) VALUES (?1, ?2, ?3)",
+                params![hash, user_id, expires],
+            )
+            .map_err(e)?;
         Ok(())
     }
 
@@ -624,17 +787,26 @@ impl Db {
         let mut c = self.c();
         let tx = c.transaction().map_err(e)?;
         let row: Option<(String, i64)> = tx
-            .query_row("SELECT user_id, attempts FROM mfa_pending WHERE hash = ?1 AND expires > ?2", params![hash, now], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(
+                "SELECT user_id, attempts FROM mfa_pending WHERE hash = ?1 AND expires > ?2",
+                params![hash, now],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()
             .map_err(e)?;
         let out = match row {
             None => None,
             Some((_, n)) if n >= 5 => {
-                tx.execute("DELETE FROM mfa_pending WHERE hash = ?1", [hash]).map_err(e)?;
+                tx.execute("DELETE FROM mfa_pending WHERE hash = ?1", [hash])
+                    .map_err(e)?;
                 None
             }
             Some((uid, _)) => {
-                tx.execute("UPDATE mfa_pending SET attempts = attempts + 1 WHERE hash = ?1", [hash]).map_err(e)?;
+                tx.execute(
+                    "UPDATE mfa_pending SET attempts = attempts + 1 WHERE hash = ?1",
+                    [hash],
+                )
+                .map_err(e)?;
                 Some(uid)
             }
         };
@@ -643,7 +815,9 @@ impl Db {
     }
 
     pub fn delete_mfa(&self, hash: &str) -> Res<()> {
-        self.c().execute("DELETE FROM mfa_pending WHERE hash = ?1", [hash]).map_err(e)?;
+        self.c()
+            .execute("DELETE FROM mfa_pending WHERE hash = ?1", [hash])
+            .map_err(e)?;
         Ok(())
     }
 
@@ -651,9 +825,17 @@ impl Db {
 
     /// Stores a one-time challenge. Refuses when too many are pending (the
     /// login challenge endpoint is public).
-    pub fn create_challenge(&self, challenge: &str, user_id: Option<&str>, kind: &str, expires: i64) -> Res<()> {
+    pub fn create_challenge(
+        &self,
+        challenge: &str,
+        user_id: Option<&str>,
+        kind: &str,
+        expires: i64,
+    ) -> Res<()> {
         let c = self.c();
-        let n: i64 = c.query_row("SELECT COUNT(*) FROM webauthn_challenges", [], |r| r.get(0)).map_err(e)?;
+        let n: i64 = c
+            .query_row("SELECT COUNT(*) FROM webauthn_challenges", [], |r| r.get(0))
+            .map_err(e)?;
         if n >= 10_000 {
             return Err("too many pending challenges".into());
         }
@@ -662,7 +844,12 @@ impl Db {
     }
 
     /// Single use. Outer None: unknown/expired/other kind. Inner: the user it was issued to.
-    pub fn take_challenge(&self, challenge: &str, kind: &str, now: i64) -> Res<Option<Option<String>>> {
+    pub fn take_challenge(
+        &self,
+        challenge: &str,
+        kind: &str,
+        now: i64,
+    ) -> Res<Option<Option<String>>> {
         self.c()
             .query_row(
                 "DELETE FROM webauthn_challenges WHERE challenge = ?1 AND kind = ?2 AND expires > ?3 RETURNING user_id",
@@ -673,7 +860,15 @@ impl Db {
             .map_err(e)
     }
 
-    pub fn add_passkey(&self, id: &str, user_id: &str, public_key: &[u8], sign_count: u32, name: &str, now: i64) -> Res<()> {
+    pub fn add_passkey(
+        &self,
+        id: &str,
+        user_id: &str,
+        public_key: &[u8],
+        sign_count: u32,
+        name: &str,
+        now: i64,
+    ) -> Res<()> {
         self.c()
             .execute(
                 "INSERT INTO passkeys (id, user_id, public_key, sign_count, name, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -684,11 +879,24 @@ impl Db {
     }
 
     fn passkey_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Passkey> {
-        Ok(Passkey { id: r.get(0)?, user_id: r.get(1)?, public_key: r.get(2)?, sign_count: r.get(3)?, name: r.get(4)? })
+        Ok(Passkey {
+            id: r.get(0)?,
+            user_id: r.get(1)?,
+            public_key: r.get(2)?,
+            sign_count: r.get(3)?,
+            name: r.get(4)?,
+        })
     }
 
     pub fn passkey(&self, id: &str) -> Res<Option<Passkey>> {
-        self.c().query_row("SELECT id, user_id, public_key, sign_count, name FROM passkeys WHERE id = ?1", [id], Self::passkey_row).optional().map_err(e)
+        self.c()
+            .query_row(
+                "SELECT id, user_id, public_key, sign_count, name FROM passkeys WHERE id = ?1",
+                [id],
+                Self::passkey_row,
+            )
+            .optional()
+            .map_err(e)
     }
 
     pub fn passkeys_of(&self, user_id: &str) -> Res<Vec<Passkey>> {
@@ -699,32 +907,58 @@ impl Db {
     }
 
     pub fn passkey_used(&self, id: &str, sign_count: u32, now: i64) -> Res<()> {
-        self.c().execute("UPDATE passkeys SET sign_count = ?1, last_used = ?2 WHERE id = ?3", params![sign_count, now, id]).map_err(e)?;
+        self.c()
+            .execute(
+                "UPDATE passkeys SET sign_count = ?1, last_used = ?2 WHERE id = ?3",
+                params![sign_count, now, id],
+            )
+            .map_err(e)?;
         Ok(())
     }
 
     pub fn delete_passkey(&self, user_id: &str, id: &str) -> Res<bool> {
-        Ok(self.c().execute("DELETE FROM passkeys WHERE id = ?1 AND user_id = ?2", params![id, user_id]).map_err(e)? > 0)
+        Ok(self
+            .c()
+            .execute(
+                "DELETE FROM passkeys WHERE id = ?1 AND user_id = ?2",
+                params![id, user_id],
+            )
+            .map_err(e)?
+            > 0)
     }
 
     pub fn delete_session(&self, hash: &str) -> Res<()> {
-        self.c().execute("DELETE FROM sessions WHERE hash = ?1", [hash]).map_err(e)?;
+        self.c()
+            .execute("DELETE FROM sessions WHERE hash = ?1", [hash])
+            .map_err(e)?;
         Ok(())
     }
 
     pub fn revoke_family_of_session_user(&self, user_id: &str) -> Res<()> {
-        self.c().execute("DELETE FROM refresh_tokens WHERE user_id = ?1", [user_id]).map_err(e)?;
+        self.c()
+            .execute("DELETE FROM refresh_tokens WHERE user_id = ?1", [user_id])
+            .map_err(e)?;
         Ok(())
     }
 
     pub fn key_created(&self, kid: &str) -> Res<Option<i64>> {
-        self.c().query_row("SELECT created FROM signing_keys WHERE kid = ?1", [kid], |r| r.get(0)).optional().map_err(e)
+        self.c()
+            .query_row(
+                "SELECT created FROM signing_keys WHERE kid = ?1",
+                [kid],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(e)
     }
 
     /// Consistent online copy (works while the server runs). Refuses to overwrite.
     pub fn backup_to(&self, path: &Path) -> Res<()> {
         if path.exists() {
-            return Err(format!("{} already exists; refusing to overwrite", path.display()));
+            return Err(format!(
+                "{} already exists; refusing to overwrite",
+                path.display()
+            ));
         }
         let p = path.to_str().ok_or("path is not valid UTF-8")?;
         self.c().execute("VACUUM INTO ?1", [p]).map_err(e)?;
@@ -733,22 +967,43 @@ impl Db {
 
     /// Checks a backup file before it is allowed to replace live data.
     pub fn verify_file(path: &Path) -> Res<i64> {
-        let conn = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(e)?;
-        let ok: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).map_err(e)?;
+        let conn =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(e)?;
+        let ok: String = conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .map_err(e)?;
         if ok != "ok" {
             return Err(format!("integrity check failed: {ok}"));
         }
-        let v: i64 = conn.query_row("SELECT COALESCE(MAX(version), 0) FROM schema_version", [], |r| r.get(0)).map_err(|_| "not a Tebekey data file".to_string())?;
+        let v: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|_| "not a Tebekey data file".to_string())?;
         if v as usize > MIGRATIONS.len() {
-            return Err(format!("backup is from a newer version (schema {v}, this build knows {})", MIGRATIONS.len()));
+            return Err(format!(
+                "backup is from a newer version (schema {v}, this build knows {})",
+                MIGRATIONS.len()
+            ));
         }
         Ok(v)
     }
 
     pub fn purge_expired(&self, now: i64) -> Res<()> {
         let c = self.c();
-        for t in ["auth_codes", "sessions", "access_tokens", "refresh_tokens", "mfa_pending", "webauthn_challenges"] {
-            c.execute(&format!("DELETE FROM {t} WHERE expires <= ?1"), [now]).map_err(e)?;
+        for t in [
+            "auth_codes",
+            "sessions",
+            "access_tokens",
+            "refresh_tokens",
+            "mfa_pending",
+            "webauthn_challenges",
+        ] {
+            c.execute(&format!("DELETE FROM {t} WHERE expires <= ?1"), [now])
+                .map_err(e)?;
         }
         Ok(())
     }
@@ -791,11 +1046,15 @@ mod tests {
 
     #[test]
     fn refuses_newer_schema() {
-        let dir = std::env::temp_dir().join(format!("tebekey-test-{}", crate::util::random_token()));
+        let dir =
+            std::env::temp_dir().join(format!("tebekey-test-{}", crate::util::random_token()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("db");
         drop(Db::open(&p).unwrap());
-        Connection::open(&p).unwrap().execute("INSERT INTO schema_version VALUES (999)", []).unwrap();
+        Connection::open(&p)
+            .unwrap()
+            .execute("INSERT INTO schema_version VALUES (999)", [])
+            .unwrap();
         assert!(Db::open(&p).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }

@@ -8,9 +8,37 @@ const CB: &str = "https://app.example.test/cb";
 
 fn setup() -> Provider {
     let db = Db::open_memory().unwrap();
-    db.create_user("u1", "alice", &hash_password("correct horse").unwrap(), Some("a@example.test"), Some("Alice A"), 0).unwrap();
-    db.create_client(&Client { client_id: "web".into(), secret_hash: Some(token_hash("s3cret")), name: "Web".into(), redirect_uris: vec![CB.into()], post_logout_uris: vec!["https://app.example.test/bye".into()] }, 0).unwrap();
-    db.create_client(&Client { client_id: "spa".into(), secret_hash: None, name: "SPA".into(), redirect_uris: vec![CB.into()], post_logout_uris: vec!["https://app.example.test/bye".into()] }, 0).unwrap();
+    db.create_user(
+        "u1",
+        "alice",
+        &hash_password("correct horse").unwrap(),
+        Some("a@example.test"),
+        Some("Alice A"),
+        0,
+    )
+    .unwrap();
+    db.create_client(
+        &Client {
+            client_id: "web".into(),
+            secret_hash: Some(token_hash("s3cret")),
+            name: "Web".into(),
+            redirect_uris: vec![CB.into()],
+            post_logout_uris: vec!["https://app.example.test/bye".into()],
+        },
+        0,
+    )
+    .unwrap();
+    db.create_client(
+        &Client {
+            client_id: "spa".into(),
+            secret_hash: None,
+            name: "SPA".into(),
+            redirect_uris: vec![CB.into()],
+            post_logout_uris: vec!["https://app.example.test/bye".into()],
+        },
+        0,
+    )
+    .unwrap();
     Provider::new(db, ISS).unwrap()
 }
 
@@ -21,52 +49,98 @@ fn verifier() -> (String, String) {
 }
 
 fn get(path: &str, query: &str, cookie: Option<&str>) -> Request {
-    Request { method: "GET".into(), path: path.into(), query: query.into(), cookie: cookie.map(Into::into), authorization: None, content_type: None, body: String::new() }
+    Request {
+        method: "GET".into(),
+        path: path.into(),
+        query: query.into(),
+        cookie: cookie.map(Into::into),
+        authorization: None,
+        content_type: None,
+        body: String::new(),
+    }
 }
 
 fn post(path: &str, query: &str, cookie: Option<&str>, body: &str) -> Request {
     Request {
-        method: "POST".into(), path: path.into(), query: query.into(), cookie: cookie.map(Into::into), authorization: None,
-        content_type: Some("application/x-www-form-urlencoded".into()), body: body.into(),
+        method: "POST".into(),
+        path: path.into(),
+        query: query.into(),
+        cookie: cookie.map(Into::into),
+        authorization: None,
+        content_type: Some("application/x-www-form-urlencoded".into()),
+        body: body.into(),
     }
 }
 
 fn authz_query(client: &str, challenge: &str, extra: &str) -> String {
-    format!("client_id={client}&redirect_uri={}&response_type=code&scope=openid%20profile%20email&state=st1&nonce=n1&code_challenge={challenge}&code_challenge_method=S256{extra}", percent_encode(CB))
+    format!(
+        "client_id={client}&redirect_uri={}&response_type=code&scope=openid%20profile%20email&state=st1&nonce=n1&code_challenge={challenge}&code_challenge_method=S256{extra}",
+        percent_encode(CB)
+    )
 }
 
 fn set_cookies(r: &Response) -> Vec<(String, String)> {
-    r.headers.iter().filter(|(k, _)| k == "set-cookie").map(|(_, v)| {
-        let nv = v.split(';').next().unwrap();
-        let (n, val) = nv.split_once('=').unwrap();
-        (n.to_string(), val.to_string())
-    }).collect()
+    r.headers
+        .iter()
+        .filter(|(k, _)| k == "set-cookie")
+        .map(|(_, v)| {
+            let nv = v.split(';').next().unwrap();
+            let (n, val) = nv.split_once('=').unwrap();
+            (n.to_string(), val.to_string())
+        })
+        .collect()
 }
 
 fn location(r: &Response) -> String {
-    r.header("location").unwrap_or_else(|| panic!("no location, status {}", r.status)).to_string()
+    r.header("location")
+        .unwrap_or_else(|| panic!("no location, status {}", r.status))
+        .to_string()
 }
 
 fn param(url: &str, name: &str) -> Option<String> {
     let q = url.split_once('?')?.1;
-    parse_form(q)?.into_iter().find(|(k, _)| k == name).map(|(_, v)| v)
+    parse_form(q)?
+        .into_iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v)
 }
 
 /// Full login: returns (code, session cookie).
 fn login(p: &Provider, query: &str) -> (String, String) {
     let page = p.handle(&get("/authorize", query, None));
     assert_eq!(page.status, 200);
-    let csrf = set_cookies(&page).into_iter().find(|(n, _)| n == "wk_csrf").unwrap().1;
-    let body = format!("csrf={csrf}&username=alice&password={}", percent_encode("correct horse"));
-    let r = p.handle(&post("/authorize", query, Some(&format!("wk_csrf={csrf}")), &body));
+    let csrf = set_cookies(&page)
+        .into_iter()
+        .find(|(n, _)| n == "wk_csrf")
+        .unwrap()
+        .1;
+    let body = format!(
+        "csrf={csrf}&username=alice&password={}",
+        percent_encode("correct horse")
+    );
+    let r = p.handle(&post(
+        "/authorize",
+        query,
+        Some(&format!("wk_csrf={csrf}")),
+        &body,
+    ));
     assert_eq!(r.status, 303, "{}", String::from_utf8_lossy(&r.body));
-    let session = set_cookies(&r).into_iter().find(|(n, _)| n == "wk_session").unwrap().1;
+    let session = set_cookies(&r)
+        .into_iter()
+        .find(|(n, _)| n == "wk_session")
+        .unwrap()
+        .1;
     (param(&location(&r), "code").unwrap(), session)
 }
 
 fn token_req(body: &str, basic: Option<&str>) -> Request {
     let mut r = post("/token", "", None, body);
-    r.authorization = basic.map(|b| format!("Basic {}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b)));
+    r.authorization = basic.map(|b| {
+        format!(
+            "Basic {}",
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b)
+        )
+    });
     r
 }
 
@@ -80,13 +154,17 @@ fn full_flow_confidential_client() {
     let (v, c) = verifier();
     let q = authz_query("web", &c, "");
     let (code, _) = login(&p, &q);
-    let body = format!("grant_type=authorization_code&code={code}&redirect_uri={}&code_verifier={v}", percent_encode(CB));
+    let body = format!(
+        "grant_type=authorization_code&code={code}&redirect_uri={}&code_verifier={v}",
+        percent_encode(CB)
+    );
     let r = p.handle(&token_req(&body, Some("web:s3cret")));
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     let t = json(&r);
     assert_eq!(t["token_type"], "Bearer");
     let idt = t["id_token"].as_str().unwrap();
-    let claims: serde_json::Value = serde_json::from_slice(&b64_decode(idt.split('.').nth(1).unwrap()).unwrap()).unwrap();
+    let claims: serde_json::Value =
+        serde_json::from_slice(&b64_decode(idt.split('.').nth(1).unwrap()).unwrap()).unwrap();
     assert_eq!(claims["iss"], ISS);
     assert_eq!(claims["aud"], "web");
     assert_eq!(claims["sub"], "u1");
@@ -107,8 +185,17 @@ fn state_and_iss_returned() {
     let (_, c) = verifier();
     let q = authz_query("web", &c, "");
     let page = p.handle(&get("/authorize", &q, None));
-    let csrf = set_cookies(&page).into_iter().find(|(n, _)| n == "wk_csrf").unwrap().1;
-    let r = p.handle(&post("/authorize", &q, Some(&format!("wk_csrf={csrf}")), &format!("csrf={csrf}&username=alice&password=correct%20horse")));
+    let csrf = set_cookies(&page)
+        .into_iter()
+        .find(|(n, _)| n == "wk_csrf")
+        .unwrap()
+        .1;
+    let r = p.handle(&post(
+        "/authorize",
+        &q,
+        Some(&format!("wk_csrf={csrf}")),
+        &format!("csrf={csrf}&username=alice&password=correct%20horse"),
+    ));
     let loc = location(&r);
     assert!(loc.starts_with(CB));
     assert_eq!(param(&loc, "state").unwrap(), "st1");
@@ -120,7 +207,10 @@ fn code_cannot_be_used_twice() {
     let p = setup();
     let (v, c) = verifier();
     let (code, _) = login(&p, &authz_query("web", &c, ""));
-    let body = format!("grant_type=authorization_code&code={code}&redirect_uri={}&code_verifier={v}", percent_encode(CB));
+    let body = format!(
+        "grant_type=authorization_code&code={code}&redirect_uri={}&code_verifier={v}",
+        percent_encode(CB)
+    );
     assert_eq!(p.handle(&token_req(&body, Some("web:s3cret"))).status, 200);
     let r = p.handle(&token_req(&body, Some("web:s3cret")));
     assert_eq!(r.status, 400);
@@ -133,8 +223,14 @@ fn code_expires() {
     let (v, c) = verifier();
     let (code, _) = login(&p, &authz_query("web", &c, ""));
     p.advance_clock(CODE_TTL + 1);
-    let body = format!("grant_type=authorization_code&code={code}&redirect_uri={}&code_verifier={v}", percent_encode(CB));
-    assert_eq!(json(&p.handle(&token_req(&body, Some("web:s3cret"))))["error"], "invalid_grant");
+    let body = format!(
+        "grant_type=authorization_code&code={code}&redirect_uri={}&code_verifier={v}",
+        percent_encode(CB)
+    );
+    assert_eq!(
+        json(&p.handle(&token_req(&body, Some("web:s3cret"))))["error"],
+        "invalid_grant"
+    );
 }
 
 #[test]
@@ -143,17 +239,32 @@ fn pkce_mismatch_and_missing_rejected() {
     let (_, c) = verifier();
     let (code, _) = login(&p, &authz_query("web", &c, ""));
     let (other, _) = verifier();
-    let body = format!("grant_type=authorization_code&code={code}&redirect_uri={}&code_verifier={other}", percent_encode(CB));
-    assert_eq!(json(&p.handle(&token_req(&body, Some("web:s3cret"))))["error"], "invalid_grant");
+    let body = format!(
+        "grant_type=authorization_code&code={code}&redirect_uri={}&code_verifier={other}",
+        percent_encode(CB)
+    );
+    assert_eq!(
+        json(&p.handle(&token_req(&body, Some("web:s3cret"))))["error"],
+        "invalid_grant"
+    );
     let (code, _) = login(&p, &authz_query("web", &c, ""));
-    let body = format!("grant_type=authorization_code&code={code}&redirect_uri={}", percent_encode(CB));
-    assert_eq!(json(&p.handle(&token_req(&body, Some("web:s3cret"))))["error"], "invalid_grant");
+    let body = format!(
+        "grant_type=authorization_code&code={code}&redirect_uri={}",
+        percent_encode(CB)
+    );
+    assert_eq!(
+        json(&p.handle(&token_req(&body, Some("web:s3cret"))))["error"],
+        "invalid_grant"
+    );
 }
 
 #[test]
 fn public_client_needs_pkce() {
     let p = setup();
-    let q = format!("client_id=spa&redirect_uri={}&response_type=code&scope=openid&state=x", percent_encode(CB));
+    let q = format!(
+        "client_id=spa&redirect_uri={}&response_type=code&scope=openid&state=x",
+        percent_encode(CB)
+    );
     let r = p.handle(&get("/authorize", &q, None));
     assert_eq!(r.status, 303);
     assert_eq!(param(&location(&r), "error").unwrap(), "invalid_request");
@@ -164,7 +275,10 @@ fn public_client_flow_without_secret() {
     let p = setup();
     let (v, c) = verifier();
     let (code, _) = login(&p, &authz_query("spa", &c, ""));
-    let body = format!("grant_type=authorization_code&client_id=spa&code={code}&redirect_uri={}&code_verifier={v}", percent_encode(CB));
+    let body = format!(
+        "grant_type=authorization_code&client_id=spa&code={code}&redirect_uri={}&code_verifier={v}",
+        percent_encode(CB)
+    );
     assert_eq!(p.handle(&token_req(&body, None)).status, 200);
 }
 
@@ -182,7 +296,10 @@ fn wrong_client_secret_or_other_clients_code() {
     let p = setup();
     let (v, c) = verifier();
     let (code, _) = login(&p, &authz_query("web", &c, ""));
-    let body = format!("grant_type=authorization_code&code={code}&redirect_uri={}&code_verifier={v}", percent_encode(CB));
+    let body = format!(
+        "grant_type=authorization_code&code={code}&redirect_uri={}&code_verifier={v}",
+        percent_encode(CB)
+    );
     let r = p.handle(&token_req(&body, Some("web:wrong")));
     assert_eq!(r.status, 401);
     assert_eq!(json(&r)["error"], "invalid_client");
@@ -190,23 +307,40 @@ fn wrong_client_secret_or_other_clients_code() {
     assert_eq!(p.handle(&token_req(&body, Some("web:s3cret"))).status, 200);
     // another client cannot redeem it
     let (code, _) = login(&p, &authz_query("web", &c, ""));
-    let body = format!("grant_type=authorization_code&client_id=spa&code={code}&redirect_uri={}&code_verifier={v}", percent_encode(CB));
-    assert_eq!(json(&p.handle(&token_req(&body, None)))["error"], "invalid_grant");
+    let body = format!(
+        "grant_type=authorization_code&client_id=spa&code={code}&redirect_uri={}&code_verifier={v}",
+        percent_encode(CB)
+    );
+    assert_eq!(
+        json(&p.handle(&token_req(&body, None)))["error"],
+        "invalid_grant"
+    );
 }
 
 #[test]
 fn redirect_uri_must_match_exactly() {
     let p = setup();
     let (_, c) = verifier();
-    for bad in ["https://app.example.test/cb/", "https://app.example.test/cb?x=1", "https://evil.example.test/cb", "http://app.example.test/cb"] {
+    for bad in [
+        "https://app.example.test/cb/",
+        "https://app.example.test/cb?x=1",
+        "https://evil.example.test/cb",
+        "http://app.example.test/cb",
+    ] {
         let q = authz_query("web", &c, "").replace(&percent_encode(CB), &percent_encode(bad));
         let r = p.handle(&get("/authorize", &q, None));
         assert_eq!(r.status, 400, "{bad}"); // shown, never redirected
         assert!(r.header("location").is_none());
     }
     let (code, _) = login(&p, &authz_query("web", &c, ""));
-    let body = format!("grant_type=authorization_code&code={code}&redirect_uri={}&code_verifier=x", percent_encode("https://evil.example.test/cb"));
-    assert_eq!(json(&p.handle(&token_req(&body, Some("web:s3cret"))))["error"], "invalid_grant");
+    let body = format!(
+        "grant_type=authorization_code&code={code}&redirect_uri={}&code_verifier=x",
+        percent_encode("https://evil.example.test/cb")
+    );
+    assert_eq!(
+        json(&p.handle(&token_req(&body, Some("web:s3cret"))))["error"],
+        "invalid_grant"
+    );
 }
 
 #[test]
@@ -215,7 +349,11 @@ fn unknown_client_and_duplicate_params_not_redirected() {
     let (_, c) = verifier();
     let r = p.handle(&get("/authorize", &authz_query("nope", &c, ""), None));
     assert_eq!(r.status, 400);
-    let r = p.handle(&get("/authorize", &authz_query("web", &c, "&state=again"), None));
+    let r = p.handle(&get(
+        "/authorize",
+        &authz_query("web", &c, "&state=again"),
+        None,
+    ));
     assert_eq!(r.status, 400);
 }
 
@@ -225,14 +363,29 @@ fn login_failures_csrf_and_lockout() {
     let (_, c) = verifier();
     let q = authz_query("web", &c, "");
     // no csrf cookie
-    let r = p.handle(&post("/authorize", &q, None, "csrf=x&username=alice&password=correct%20horse"));
+    let r = p.handle(&post(
+        "/authorize",
+        &q,
+        None,
+        "csrf=x&username=alice&password=correct%20horse",
+    ));
     assert_eq!(r.status, 400);
     // cookie and field differ
-    let r = p.handle(&post("/authorize", &q, Some("wk_csrf=a"), "csrf=b&username=alice&password=correct%20horse"));
+    let r = p.handle(&post(
+        "/authorize",
+        &q,
+        Some("wk_csrf=a"),
+        "csrf=b&username=alice&password=correct%20horse",
+    ));
     assert_eq!(r.status, 400);
     // wrong password, and unknown user, give the same page
     let wrong = |user: &str| {
-        let r = p.handle(&post("/authorize", &q, Some("wk_csrf=t"), &format!("csrf=t&username={user}&password=nope")));
+        let r = p.handle(&post(
+            "/authorize",
+            &q,
+            Some("wk_csrf=t"),
+            &format!("csrf=t&username={user}&password=nope"),
+        ));
         assert_eq!(r.status, 200);
         String::from_utf8_lossy(&r.body).contains("Wrong username or password")
     };
@@ -242,11 +395,21 @@ fn login_failures_csrf_and_lockout() {
         wrong("alice");
     }
     // locked: even the right password is refused for a while
-    let r = p.handle(&post("/authorize", &q, Some("wk_csrf=t"), "csrf=t&username=alice&password=correct%20horse"));
+    let r = p.handle(&post(
+        "/authorize",
+        &q,
+        Some("wk_csrf=t"),
+        "csrf=t&username=alice&password=correct%20horse",
+    ));
     assert_eq!(r.status, 200);
     assert!(String::from_utf8_lossy(&r.body).contains("Too many"));
     p.advance_clock(400);
-    let r = p.handle(&post("/authorize", &q, Some("wk_csrf=t"), "csrf=t&username=alice&password=correct%20horse"));
+    let r = p.handle(&post(
+        "/authorize",
+        &q,
+        Some("wk_csrf=t"),
+        "csrf=t&username=alice&password=correct%20horse",
+    ));
     assert_eq!(r.status, 303);
 }
 const LOGIN_MAX_FAILURES_FOR_TEST: u32 = 12;
@@ -263,14 +426,26 @@ fn sso_session_and_prompts() {
     assert_eq!(r.status, 303);
     assert!(param(&location(&r), "code").is_some());
     // prompt=login forces the form
-    let r = p.handle(&get("/authorize", &authz_query("web", &c, "&prompt=login"), Some(&cookie)));
+    let r = p.handle(&get(
+        "/authorize",
+        &authz_query("web", &c, "&prompt=login"),
+        Some(&cookie),
+    ));
     assert_eq!(r.status, 200);
     // prompt=none without a session
-    let r = p.handle(&get("/authorize", &authz_query("web", &c, "&prompt=none"), None));
+    let r = p.handle(&get(
+        "/authorize",
+        &authz_query("web", &c, "&prompt=none"),
+        None,
+    ));
     assert_eq!(param(&location(&r), "error").unwrap(), "login_required");
     // max_age
     p.advance_clock(100);
-    let r = p.handle(&get("/authorize", &authz_query("web", &c, "&max_age=10"), Some(&cookie)));
+    let r = p.handle(&get(
+        "/authorize",
+        &authz_query("web", &c, "&max_age=10"),
+        Some(&cookie),
+    ));
     assert_eq!(r.status, 200);
     // session expires
     p.advance_clock(SESSION_TTL);
@@ -283,9 +458,19 @@ fn access_token_expires_and_garbage_rejected() {
     let p = setup();
     let (v, c) = verifier();
     let (code, _) = login(&p, &authz_query("web", &c, ""));
-    let body = format!("grant_type=authorization_code&code={code}&redirect_uri={}&code_verifier={v}", percent_encode(CB));
-    let at = json(&p.handle(&token_req(&body, Some("web:s3cret"))))["access_token"].as_str().unwrap().to_string();
-    let ui = |tok: &str| { let mut r = get("/userinfo", "", None); r.authorization = Some(format!("Bearer {tok}")); r };
+    let body = format!(
+        "grant_type=authorization_code&code={code}&redirect_uri={}&code_verifier={v}",
+        percent_encode(CB)
+    );
+    let at = json(&p.handle(&token_req(&body, Some("web:s3cret"))))["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ui = |tok: &str| {
+        let mut r = get("/userinfo", "", None);
+        r.authorization = Some(format!("Bearer {tok}"));
+        r
+    };
     assert_eq!(p.handle(&ui(&at)).status, 200);
     assert_eq!(p.handle(&ui("garbage")).status, 401);
     assert_eq!(p.handle(&get("/userinfo", "", None)).status, 401);
@@ -303,7 +488,13 @@ fn discovery_and_jwks() {
     assert_eq!(k["keys"][0]["alg"], "RS256");
     assert!(k["keys"][0].get("d").is_none());
     let r = p.handle(&get("/jwks.json", "", None));
-    assert_eq!(r.headers.iter().filter(|(n, _)| n == "cache-control").count(), 1);
+    assert_eq!(
+        r.headers
+            .iter()
+            .filter(|(n, _)| n == "cache-control")
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -313,7 +504,11 @@ fn secrets_are_not_stored_in_clear() {
     let (code, session) = login(&p, &authz_query("web", &c, ""));
     assert!(p.db.take_code(&code).unwrap().is_none());
     assert!(p.db.session(&session, p.now()).unwrap().is_none());
-    assert!(p.db.session(&token_hash(&session), p.now()).unwrap().is_some());
+    assert!(
+        p.db.session(&token_hash(&session), p.now())
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]
@@ -332,12 +527,18 @@ fn code_to_tokens(p: &Provider, scope: &str) -> serde_json::Value {
     let (v, c) = verifier();
     let q = authz_query("web", &c, "").replace("openid%20profile%20email", &percent_encode(scope));
     let (code, _) = login(p, &q);
-    let body = format!("grant_type=authorization_code&code={code}&redirect_uri={}&code_verifier={v}", percent_encode(CB));
+    let body = format!(
+        "grant_type=authorization_code&code={code}&redirect_uri={}&code_verifier={v}",
+        percent_encode(CB)
+    );
     json(&p.handle(&token_req(&body, Some("web:s3cret"))))
 }
 
 fn refresh(p: &Provider, rt: &str, extra: &str) -> Response {
-    p.handle(&token_req(&format!("grant_type=refresh_token&refresh_token={rt}{extra}"), Some("web:s3cret")))
+    p.handle(&token_req(
+        &format!("grant_type=refresh_token&refresh_token={rt}{extra}"),
+        Some("web:s3cret"),
+    ))
 }
 
 #[test]
@@ -367,7 +568,10 @@ fn refresh_scope_can_narrow_not_widen() {
     let p = setup();
     let t = code_to_tokens(&p, "openid email offline_access");
     let rt = t["refresh_token"].as_str().unwrap().to_string();
-    assert_eq!(json(&refresh(&p, &rt, "&scope=openid%20groups"))["error"], "invalid_scope");
+    assert_eq!(
+        json(&refresh(&p, &rt, "&scope=openid%20groups"))["error"],
+        "invalid_scope"
+    );
     // the refused request did not burn the token
     let t2 = json(&refresh(&p, &rt, "&scope=openid"));
     assert_eq!(t2["scope"], "openid");
@@ -377,12 +581,21 @@ fn refresh_scope_can_narrow_not_widen() {
 #[test]
 fn refresh_expires_and_is_bound_to_client() {
     let p = setup();
-    let rt = code_to_tokens(&p, "openid offline_access")["refresh_token"].as_str().unwrap().to_string();
-    let other = p.handle(&token_req(&format!("grant_type=refresh_token&client_id=spa&refresh_token={rt}"), None));
+    let rt = code_to_tokens(&p, "openid offline_access")["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let other = p.handle(&token_req(
+        &format!("grant_type=refresh_token&client_id=spa&refresh_token={rt}"),
+        None,
+    ));
     assert_eq!(json(&other)["error"], "invalid_grant");
     // using a token from the wrong client revokes its family
     assert_eq!(json(&refresh(&p, &rt, ""))["error"], "invalid_grant");
-    let rt = code_to_tokens(&p, "openid offline_access")["refresh_token"].as_str().unwrap().to_string();
+    let rt = code_to_tokens(&p, "openid offline_access")["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
     p.advance_clock(REFRESH_TTL + 1);
     assert_eq!(json(&refresh(&p, &rt, ""))["error"], "invalid_grant");
 }
@@ -390,7 +603,10 @@ fn refresh_expires_and_is_bound_to_client() {
 #[test]
 fn refresh_chain_has_an_absolute_maximum_age() {
     let p = setup();
-    let mut rt = code_to_tokens(&p, "openid offline_access")["refresh_token"].as_str().unwrap().to_string();
+    let mut rt = code_to_tokens(&p, "openid offline_access")["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
     // rotate every 20 days (each step within REFRESH_TTL) until the cap
     let mut elapsed = 0;
     loop {
@@ -398,7 +614,10 @@ fn refresh_chain_has_an_absolute_maximum_age() {
         elapsed += 20 * 24 * 3600;
         let r = json(&refresh(&p, &rt, ""));
         if elapsed < REFRESH_MAX_AGE {
-            rt = r["refresh_token"].as_str().unwrap_or_else(|| panic!("rotation failed at {elapsed}: {r}")).to_string();
+            rt = r["refresh_token"]
+                .as_str()
+                .unwrap_or_else(|| panic!("rotation failed at {elapsed}: {r}"))
+                .to_string();
         } else {
             assert_eq!(r["error"], "invalid_grant");
             break;
@@ -419,13 +638,22 @@ fn groups_claim_by_scope() {
     assert!(p.db.add_member("nope", "alice").is_err());
     assert!(p.db.add_member("dev", "nobody").is_err());
     let t = code_to_tokens(&p, "openid groups");
-    let claims: serde_json::Value = serde_json::from_slice(&b64_decode(t["id_token"].as_str().unwrap().split('.').nth(1).unwrap()).unwrap()).unwrap();
+    let claims: serde_json::Value = serde_json::from_slice(
+        &b64_decode(t["id_token"].as_str().unwrap().split('.').nth(1).unwrap()).unwrap(),
+    )
+    .unwrap();
     assert_eq!(claims["groups"], serde_json::json!(["admins", "dev"]));
     let mut ui = get("/userinfo", "", None);
     ui.authorization = Some(format!("Bearer {}", t["access_token"].as_str().unwrap()));
-    assert_eq!(json(&p.handle(&ui))["groups"], serde_json::json!(["admins", "dev"]));
+    assert_eq!(
+        json(&p.handle(&ui))["groups"],
+        serde_json::json!(["admins", "dev"])
+    );
     let t = code_to_tokens(&p, "openid");
-    let claims: serde_json::Value = serde_json::from_slice(&b64_decode(t["id_token"].as_str().unwrap().split('.').nth(1).unwrap()).unwrap()).unwrap();
+    let claims: serde_json::Value = serde_json::from_slice(
+        &b64_decode(t["id_token"].as_str().unwrap().split('.').nth(1).unwrap()).unwrap(),
+    )
+    .unwrap();
     assert!(claims.get("groups").is_none());
 }
 
@@ -443,11 +671,21 @@ fn disabling_a_user_ends_everything() {
     // cannot log in either, with the right password
     let (_, c) = verifier();
     let q = authz_query("web", &c, "");
-    let r = p.handle(&post("/authorize", &q, Some("wk_csrf=t"), "csrf=t&username=alice&password=correct%20horse"));
+    let r = p.handle(&post(
+        "/authorize",
+        &q,
+        Some("wk_csrf=t"),
+        "csrf=t&username=alice&password=correct%20horse",
+    ));
     assert_eq!(r.status, 200);
     assert!(String::from_utf8_lossy(&r.body).contains("Wrong username or password"));
     p.db.set_disabled("alice", false).unwrap();
-    let r = p.handle(&post("/authorize", &q, Some("wk_csrf=t"), "csrf=t&username=alice&password=correct%20horse"));
+    let r = p.handle(&post(
+        "/authorize",
+        &q,
+        Some("wk_csrf=t"),
+        "csrf=t&username=alice&password=correct%20horse",
+    ));
     assert_eq!(r.status, 303);
 }
 
@@ -457,16 +695,37 @@ fn password_change_ends_sessions_and_tokens() {
     let (v, c) = verifier();
     let q = authz_query("web", &c, "");
     let (code, session) = login(&p, &q);
-    let body = format!("grant_type=authorization_code&code={code}&redirect_uri={}&code_verifier={v}", percent_encode(CB));
-    let at = json(&p.handle(&token_req(&body, Some("web:s3cret"))))["access_token"].as_str().unwrap().to_string();
-    p.db.set_password("alice", &hash_password("a new password").unwrap()).unwrap();
-    assert!(p.db.session(&token_hash(&session), p.now()).unwrap().is_none());
+    let body = format!(
+        "grant_type=authorization_code&code={code}&redirect_uri={}&code_verifier={v}",
+        percent_encode(CB)
+    );
+    let at = json(&p.handle(&token_req(&body, Some("web:s3cret"))))["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    p.db.set_password("alice", &hash_password("a new password").unwrap())
+        .unwrap();
+    assert!(
+        p.db.session(&token_hash(&session), p.now())
+            .unwrap()
+            .is_none()
+    );
     let mut ui = get("/userinfo", "", None);
     ui.authorization = Some(format!("Bearer {at}"));
     assert_eq!(p.handle(&ui).status, 401);
-    let r = p.handle(&post("/authorize", &q, Some("wk_csrf=t"), "csrf=t&username=alice&password=correct%20horse"));
+    let r = p.handle(&post(
+        "/authorize",
+        &q,
+        Some("wk_csrf=t"),
+        "csrf=t&username=alice&password=correct%20horse",
+    ));
     assert_eq!(r.status, 200); // old password no longer works
-    let r = p.handle(&post("/authorize", &q, Some("wk_csrf=t"), "csrf=t&username=alice&password=a%20new%20password"));
+    let r = p.handle(&post(
+        "/authorize",
+        &q,
+        Some("wk_csrf=t"),
+        "csrf=t&username=alice&password=a%20new%20password",
+    ));
     assert_eq!(r.status, 303);
 }
 
@@ -477,42 +736,84 @@ fn logout_flow() {
     let q = authz_query("web", &c, "");
     let (_, session) = login(&p, &q);
     let cookie = format!("wk_session={session}");
-    let lq = format!("client_id=web&post_logout_redirect_uri={}&state=bye1", percent_encode("https://app.example.test/bye"));
+    let lq = format!(
+        "client_id=web&post_logout_redirect_uri={}&state=bye1",
+        percent_encode("https://app.example.test/bye")
+    );
     // GET asks for confirmation and does not log out (no logout by link/image)
     let r = p.handle(&get("/logout", &lq, Some(&cookie)));
     assert_eq!(r.status, 200);
-    assert!(p.db.session(&token_hash(&session), p.now()).unwrap().is_some());
+    assert!(
+        p.db.session(&token_hash(&session), p.now())
+            .unwrap()
+            .is_some()
+    );
     // POST without csrf is refused
     let r = p.handle(&post("/logout", &lq, Some(&cookie), ""));
     assert_eq!(r.status, 400);
-    assert!(p.db.session(&token_hash(&session), p.now()).unwrap().is_some());
-    let r = p.handle(&post("/logout", &lq, Some(&format!("{cookie}; wk_csrf=z")), "csrf=z"));
+    assert!(
+        p.db.session(&token_hash(&session), p.now())
+            .unwrap()
+            .is_some()
+    );
+    let r = p.handle(&post(
+        "/logout",
+        &lq,
+        Some(&format!("{cookie}; wk_csrf=z")),
+        "csrf=z",
+    ));
     assert_eq!(r.status, 303);
     let loc = location(&r);
     assert!(loc.starts_with("https://app.example.test/bye"));
     assert_eq!(param(&loc, "state").unwrap(), "bye1");
-    assert!(p.db.session(&token_hash(&session), p.now()).unwrap().is_none());
+    assert!(
+        p.db.session(&token_hash(&session), p.now())
+            .unwrap()
+            .is_none()
+    );
     // unregistered target is never redirected to
-    let bad = format!("client_id=web&post_logout_redirect_uri={}", percent_encode("https://evil.example.test/"));
+    let bad = format!(
+        "client_id=web&post_logout_redirect_uri={}",
+        percent_encode("https://evil.example.test/")
+    );
     let r = p.handle(&get("/logout", &bad, Some(&cookie)));
     assert_eq!(r.status, 400);
-    let r = p.handle(&get("/logout", &format!("post_logout_redirect_uri={}", percent_encode("https://app.example.test/bye")), None));
+    let r = p.handle(&get(
+        "/logout",
+        &format!(
+            "post_logout_redirect_uri={}",
+            percent_encode("https://app.example.test/bye")
+        ),
+        None,
+    ));
     assert_eq!(r.status, 400); // no client_id
 }
 
 #[test]
 fn key_rotation_publishes_first_then_signs() {
     let p = setup();
-    let old_kid = json(&p.handle(&get("/jwks.json", "", None)))["keys"][0]["kid"].as_str().unwrap().to_string();
+    let old_kid = json(&p.handle(&get("/jwks.json", "", None)))["keys"][0]["kid"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let kid_in = |t: &serde_json::Value| -> String {
         let h = b64_decode(t["id_token"].as_str().unwrap().split('.').next().unwrap()).unwrap();
-        serde_json::from_slice::<serde_json::Value>(&h).unwrap()["kid"].as_str().unwrap().to_string()
+        serde_json::from_slice::<serde_json::Value>(&h).unwrap()["kid"]
+            .as_str()
+            .unwrap()
+            .to_string()
     };
     let new_kid = Provider::rotate_key(&p.db).unwrap();
     p.reload_keys().unwrap();
     let keys = json(&p.handle(&get("/jwks.json", "", None)));
     assert_eq!(keys["keys"].as_array().unwrap().len(), 2);
-    assert!(keys["keys"].as_array().unwrap().iter().any(|k| k["kid"] == new_kid));
+    assert!(
+        keys["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k["kid"] == new_kid)
+    );
     assert_eq!(kid_in(&code_to_tokens(&p, "openid")), old_kid); // new key not signing yet
     p.advance_clock(KEY_PUBLISH_DELAY + 1);
     assert_eq!(kid_in(&code_to_tokens(&p, "openid")), new_kid);

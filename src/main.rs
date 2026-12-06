@@ -48,7 +48,10 @@ impl Opts {
                     named.push((n.to_string(), None));
                 } else {
                     i += 1;
-                    let v = args.get(i).filter(|v| !v.starts_with("--")).unwrap_or_else(|| die(&format!("--{n} needs a value")));
+                    let v = args
+                        .get(i)
+                        .filter(|v| !v.starts_with("--"))
+                        .unwrap_or_else(|| die(&format!("--{n} needs a value")));
                     named.push((n.to_string(), Some(v.clone())));
                 }
             } else {
@@ -59,10 +62,17 @@ impl Opts {
         Opts { positional, named }
     }
     fn get(&self, n: &str) -> Option<&str> {
-        self.named.iter().find(|(k, _)| k == n).and_then(|(_, v)| v.as_deref())
+        self.named
+            .iter()
+            .find(|(k, _)| k == n)
+            .and_then(|(_, v)| v.as_deref())
     }
     fn all(&self, n: &str) -> Vec<String> {
-        self.named.iter().filter(|(k, _)| k == n).filter_map(|(_, v)| v.clone()).collect()
+        self.named
+            .iter()
+            .filter(|(k, _)| k == n)
+            .filter_map(|(_, v)| v.clone())
+            .collect()
     }
     fn flag(&self, n: &str) -> bool {
         self.named.iter().any(|(k, _)| k == n)
@@ -73,9 +83,15 @@ fn master_key(o: &Opts) -> Option<tebekey::vault::Vault> {
     let text = match o.get("master-key-file") {
         Some(f) => {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(f).unwrap_or_else(|e| die(&format!("cannot read {f}: {e}"))).permissions().mode();
+            let mode = std::fs::metadata(f)
+                .unwrap_or_else(|e| die(&format!("cannot read {f}: {e}")))
+                .permissions()
+                .mode();
             if mode & 0o077 != 0 {
-                die(&format!("{f} is readable by other users (mode {:o}); run: chmod 600 {f}", mode & 0o777));
+                die(&format!(
+                    "{f} is readable by other users (mode {:o}); run: chmod 600 {f}",
+                    mode & 0o777
+                ));
             }
             std::fs::read_to_string(f).unwrap_or_else(|e| die(&format!("cannot read {f}: {e}")))
         }
@@ -86,7 +102,8 @@ fn master_key(o: &Opts) -> Option<tebekey::vault::Vault> {
 
 fn open_db(o: &Opts) -> Db {
     let dir = PathBuf::from(o.get("data").unwrap_or("./tebekey-data"));
-    std::fs::create_dir_all(&dir).unwrap_or_else(|e| die(&format!("cannot create {}: {e}", dir.display())));
+    std::fs::create_dir_all(&dir)
+        .unwrap_or_else(|e| die(&format!("cannot create {}: {e}", dir.display())));
     let db = Db::open(&dir.join("tebekey.db")).unwrap_or_else(|e| die(&e));
     match master_key(o) {
         Some(v) => db.with_vault(v),
@@ -111,7 +128,9 @@ fn main() {
     match cmd.as_str() {
         "serve" => {
             let o = Opts::parse(rest, &[]);
-            let issuer = o.get("issuer").unwrap_or_else(|| die("--issuer is required (the public URL clients use)"));
+            let issuer = o
+                .get("issuer")
+                .unwrap_or_else(|| die("--issuer is required (the public URL clients use)"));
             let db = open_db(&o);
             let provider = Arc::new(Provider::new(db, issuer).unwrap_or_else(|e| die(&e)));
             #[cfg(feature = "saml")]
@@ -119,9 +138,15 @@ fn main() {
                 provider.ensure_saml_identity().unwrap_or_else(|e| die(&e));
             }
             let addr = o.get("listen").unwrap_or("127.0.0.1:8080").to_string();
-            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap();
             rt.block_on(async {
-                let l = tokio::net::TcpListener::bind(&addr).await.unwrap_or_else(|e| die(&format!("cannot listen on {addr}: {e}")));
+                let l = tokio::net::TcpListener::bind(&addr)
+                    .await
+                    .unwrap_or_else(|e| die(&format!("cannot listen on {addr}: {e}")));
                 eprintln!("tebekey: issuer {issuer}, listening on {addr}");
                 let p = provider.clone();
                 let p2 = provider.clone();
@@ -136,14 +161,25 @@ fn main() {
                     loop {
                         tokio::time::sleep(std::time::Duration::from_secs(600)).await;
                         let p = p.clone();
-                        let _ = tokio::task::spawn_blocking(move || p.db.purge_expired(p.now())).await;
+                        let _ =
+                            tokio::task::spawn_blocking(move || p.db.purge_expired(p.now())).await;
                     }
                 });
                 #[cfg(feature = "ldap")]
                 if let Some(laddr) = o.get("ldap-listen") {
-                    let base = o.get("ldap-base").unwrap_or_else(|| die("--ldap-listen needs --ldap-base (example: dc=example,dc=com)"));
-                    let dir = Arc::new(tebekey::ldap::Directory::new(base, o.get("ldap-readers").unwrap_or("ldap-readers")).unwrap_or_else(|e| die(&e)));
-                    let ll = tokio::net::TcpListener::bind(laddr).await.unwrap_or_else(|e| die(&format!("cannot listen on {laddr}: {e}")));
+                    let base = o.get("ldap-base").unwrap_or_else(|| {
+                        die("--ldap-listen needs --ldap-base (example: dc=example,dc=com)")
+                    });
+                    let dir = Arc::new(
+                        tebekey::ldap::Directory::new(
+                            base,
+                            o.get("ldap-readers").unwrap_or("ldap-readers"),
+                        )
+                        .unwrap_or_else(|e| die(&e)),
+                    );
+                    let ll = tokio::net::TcpListener::bind(laddr)
+                        .await
+                        .unwrap_or_else(|e| die(&format!("cannot listen on {laddr}: {e}")));
                     eprintln!("tebekey: LDAP (read-only) on {laddr}, base {base}");
                     tokio::spawn(tebekey::ldap::serve(ll, provider.clone(), dir));
                 }
@@ -151,7 +187,10 @@ fn main() {
             });
         }
         "user" => {
-            let sub = rest.first().map(String::as_str).unwrap_or_else(|| die(USAGE));
+            let sub = rest
+                .first()
+                .map(String::as_str)
+                .unwrap_or_else(|| die(USAGE));
             let o = Opts::parse(&rest[1..], &[]);
             let name = o.positional.first();
             let need = || name.unwrap_or_else(|| die(USAGE));
@@ -160,24 +199,36 @@ fn main() {
                     let name = need();
                     let hash = auth::hash_password(&read_password()).unwrap_or_else(|e| die(&e));
                     let id = random_token()[..22].to_string();
-                    open_db(&o).create_user(&id, name, &hash, o.get("email"), o.get("name"), now()).unwrap_or_else(|e| die(&e));
+                    open_db(&o)
+                        .create_user(&id, name, &hash, o.get("email"), o.get("name"), now())
+                        .unwrap_or_else(|e| die(&e));
                     println!("user {name} created (sub {id})");
                 }
                 "passwd" => {
                     let hash = auth::hash_password(&read_password()).unwrap_or_else(|e| die(&e));
-                    if !open_db(&o).set_password(need(), &hash).unwrap_or_else(|e| die(&e)) {
+                    if !open_db(&o)
+                        .set_password(need(), &hash)
+                        .unwrap_or_else(|e| die(&e))
+                    {
                         die("no such user");
                     }
                     println!("password changed; sessions and tokens of {} ended", need());
                 }
                 "disable" | "enable" => {
-                    if !open_db(&o).set_disabled(need(), sub == "disable").unwrap_or_else(|e| die(&e)) {
+                    if !open_db(&o)
+                        .set_disabled(need(), sub == "disable")
+                        .unwrap_or_else(|e| die(&e))
+                    {
                         die("no such user");
                     }
                     println!("user {} {}d", need(), sub);
                 }
                 "totp" => {
-                    let action = o.positional.first().map(String::as_str).unwrap_or_else(|| die(USAGE));
+                    let action = o
+                        .positional
+                        .first()
+                        .map(String::as_str)
+                        .unwrap_or_else(|| die(USAGE));
                     let user = o.positional.get(1).unwrap_or_else(|| die(USAGE));
                     let db = open_db(&o);
                     match action {
@@ -186,12 +237,20 @@ fn main() {
                             while secret.starts_with(tebekey::vault::MARKER) {
                                 secret = random_bytes::<20>(); // never look like an encrypted value
                             }
-                            if !db.set_totp(user, &secret, now()).unwrap_or_else(|e| die(&e)) {
+                            if !db
+                                .set_totp(user, &secret, now())
+                                .unwrap_or_else(|e| die(&e))
+                            {
                                 die("no such user");
                             }
-                            println!("TOTP enabled for {user}. Add it to an authenticator app now; the secret is not shown again.");
+                            println!(
+                                "TOTP enabled for {user}. Add it to an authenticator app now; the secret is not shown again."
+                            );
                             println!("secret: {}", tebekey::totp::base32(&secret));
-                            println!("uri:    {}", tebekey::totp::otpauth_uri("Tebekey", user, &secret));
+                            println!(
+                                "uri:    {}",
+                                tebekey::totp::otpauth_uri("Tebekey", user, &secret)
+                            );
                         }
                         "disable" => {
                             if !db.remove_totp(user).unwrap_or_else(|e| die(&e)) {
@@ -204,25 +263,41 @@ fn main() {
                 }
                 "list" => {
                     for u in open_db(&o).list_users().unwrap_or_else(|e| die(&e)) {
-                        println!("{}\t{}\t{}{}", u.username, u.id, u.email.unwrap_or_default(), if u.disabled { "\t(disabled)" } else { "" });
+                        println!(
+                            "{}\t{}\t{}{}",
+                            u.username,
+                            u.id,
+                            u.email.unwrap_or_default(),
+                            if u.disabled { "\t(disabled)" } else { "" }
+                        );
                     }
                 }
                 _ => die(USAGE),
             }
         }
         "group" => {
-            let sub = rest.first().map(String::as_str).unwrap_or_else(|| die(USAGE));
+            let sub = rest
+                .first()
+                .map(String::as_str)
+                .unwrap_or_else(|| die(USAGE));
             match sub {
                 "add" => {
                     let o = Opts::parse(&rest[1..], &[]);
                     let g = o.positional.first().unwrap_or_else(|| die(USAGE));
-                    open_db(&o).create_group(g, now()).unwrap_or_else(|e| die(&e));
+                    open_db(&o)
+                        .create_group(g, now())
+                        .unwrap_or_else(|e| die(&e));
                     println!("group {g} created");
                 }
                 "member" => {
-                    let action = rest.get(1).map(String::as_str).unwrap_or_else(|| die(USAGE));
+                    let action = rest
+                        .get(1)
+                        .map(String::as_str)
+                        .unwrap_or_else(|| die(USAGE));
                     let o = Opts::parse(rest.get(2..).unwrap_or(&[]), &[]);
-                    let (Some(g), Some(u)) = (o.positional.first(), o.positional.get(1)) else { die(USAGE) };
+                    let (Some(g), Some(u)) = (o.positional.first(), o.positional.get(1)) else {
+                        die(USAGE)
+                    };
                     let db = open_db(&o);
                     match action {
                         "add" => db.add_member(g, u).unwrap_or_else(|e| die(&e)),
@@ -240,31 +315,55 @@ fn main() {
         }
         #[cfg(feature = "saml")]
         "saml" if rest.first().map(String::as_str) == Some("sp") => {
-            let sub = rest.get(1).map(String::as_str).unwrap_or_else(|| die(USAGE));
+            let sub = rest
+                .get(1)
+                .map(String::as_str)
+                .unwrap_or_else(|| die(USAGE));
             let o = Opts::parse(rest.get(2..).unwrap_or(&[]), &[]);
             match sub {
                 "add" => {
                     let (entity, acs) = match o.get("metadata") {
                         Some(f) => {
-                            let xml = std::fs::read_to_string(f).unwrap_or_else(|e| die(&format!("cannot read {f}: {e}")));
-                            tebekey::saml::parse_sp_metadata(&xml).unwrap_or_else(|e| die(&format!("metadata: {e}")))
+                            let xml = std::fs::read_to_string(f)
+                                .unwrap_or_else(|e| die(&format!("cannot read {f}: {e}")));
+                            tebekey::saml::parse_sp_metadata(&xml)
+                                .unwrap_or_else(|e| die(&format!("metadata: {e}")))
                         }
-                        None => (o.positional.first().unwrap_or_else(|| die(USAGE)).clone(), o.all("acs")),
+                        None => (
+                            o.positional.first().unwrap_or_else(|| die(USAGE)).clone(),
+                            o.all("acs"),
+                        ),
                     };
                     if acs.is_empty() {
                         die("at least one --acs URL (or --metadata) is required");
                     }
                     if let Some(bad) = acs.iter().find(|u| !tebekey::util::valid_redirect(u)) {
-                        die(&format!("invalid ACS URL {bad:?} (absolute, no fragment, https unless loopback)"));
+                        die(&format!(
+                            "invalid ACS URL {bad:?} (absolute, no fragment, https unless loopback)"
+                        ));
                     }
                     let name_id = o.get("name-id").unwrap_or("persistent");
                     let sign = o.get("sign").unwrap_or("assertion");
-                    if !["persistent", "email", "username"].contains(&name_id) || !["assertion", "response", "both"].contains(&sign) {
-                        die("--name-id: persistent|email|username, --sign: assertion|response|both");
+                    if !["persistent", "email", "username"].contains(&name_id)
+                        || !["assertion", "response", "both"].contains(&sign)
+                    {
+                        die(
+                            "--name-id: persistent|email|username, --sign: assertion|response|both",
+                        );
                     }
-                    let sp = tebekey::store::ServiceProvider { entity_id: entity.clone(), name: o.get("name").unwrap_or(&entity).to_string(), acs_urls: acs, name_id: name_id.into(), sign: sign.into() };
-                    open_db(&o).create_sp(&sp, now()).unwrap_or_else(|e| die(&e));
-                    println!("service provider {entity} added; give it the IdP metadata from <issuer>/saml/metadata");
+                    let sp = tebekey::store::ServiceProvider {
+                        entity_id: entity.clone(),
+                        name: o.get("name").unwrap_or(&entity).to_string(),
+                        acs_urls: acs,
+                        name_id: name_id.into(),
+                        sign: sign.into(),
+                    };
+                    open_db(&o)
+                        .create_sp(&sp, now())
+                        .unwrap_or_else(|e| die(&e));
+                    println!(
+                        "service provider {entity} added; give it the IdP metadata from <issuer>/saml/metadata"
+                    );
                 }
                 "list" => {
                     for e in open_db(&o).list_sps().unwrap_or_else(|e| die(&e)) {
@@ -276,7 +375,9 @@ fn main() {
         }
         "master-key" if rest.first().map(String::as_str) == Some("generate") => {
             println!("{}", tebekey::vault::Vault::generate_encoded());
-            eprintln!("Store this key in a file with mode 600 outside the data directory, then run `tebekey encrypt-secrets --master-key-file FILE` once.");
+            eprintln!(
+                "Store this key in a file with mode 600 outside the data directory, then run `tebekey encrypt-secrets --master-key-file FILE` once."
+            );
         }
         "encrypt-secrets" => {
             let o = Opts::parse(rest, &[]);
@@ -289,22 +390,28 @@ fn main() {
         "backup" => {
             let o = Opts::parse(rest, &[]);
             let f = o.positional.first().unwrap_or_else(|| die(USAGE));
-            open_db(&o).backup_to(std::path::Path::new(f)).unwrap_or_else(|e| die(&e));
+            open_db(&o)
+                .backup_to(std::path::Path::new(f))
+                .unwrap_or_else(|e| die(&e));
             println!("backup written to {f}");
         }
         "restore" => {
             let o = Opts::parse(rest, &["force"]);
             let f = o.positional.first().unwrap_or_else(|| die(USAGE));
-            let v = Db::verify_file(std::path::Path::new(f)).unwrap_or_else(|e| die(&format!("{f}: {e}")));
+            let v = Db::verify_file(std::path::Path::new(f))
+                .unwrap_or_else(|e| die(&format!("{f}: {e}")));
             let dir = PathBuf::from(o.get("data").unwrap_or("./tebekey-data"));
             std::fs::create_dir_all(&dir).unwrap_or_else(|e| die(&e.to_string()));
             let live = dir.join("tebekey.db");
             if live.exists() {
                 if !o.flag("force") {
-                    die("data already exists in the data directory; add --force to replace it (the old file is kept)");
+                    die(
+                        "data already exists in the data directory; add --force to replace it (the old file is kept)",
+                    );
                 }
                 let keep = dir.join("tebekey.db.before-restore");
-                std::fs::rename(&live, &keep).unwrap_or_else(|e| die(&format!("cannot keep the old data: {e}")));
+                std::fs::rename(&live, &keep)
+                    .unwrap_or_else(|e| die(&format!("cannot keep the old data: {e}")));
                 for ext in ["-wal", "-shm"] {
                     let _ = std::fs::remove_file(dir.join(format!("tebekey.db{ext}")));
                 }
@@ -317,10 +424,15 @@ fn main() {
         "key" if rest.first().map(String::as_str) == Some("rotate") => {
             let o = Opts::parse(&rest[1..], &[]);
             let kid = Provider::rotate_key(&open_db(&o)).unwrap_or_else(|e| die(&e));
-            println!("new signing key {kid}; a running server picks it up within a minute and starts signing with it after 10 minutes");
+            println!(
+                "new signing key {kid}; a running server picks it up within a minute and starts signing with it after 10 minutes"
+            );
         }
         "client" if rest.first().map(String::as_str) == Some("list") => {
-            for c in open_db(&Opts::parse(&rest[1..], &[])).list_clients().unwrap_or_else(|e| die(&e)) {
+            for c in open_db(&Opts::parse(&rest[1..], &[]))
+                .list_clients()
+                .unwrap_or_else(|e| die(&e))
+            {
                 println!("{c}");
             }
         }
@@ -332,8 +444,14 @@ fn main() {
                 die("at least one --redirect is required");
             }
             let logout_uris = o.all("post-logout");
-            if let Some(bad) = uris.iter().chain(&logout_uris).find(|u| !tebekey::util::valid_redirect(u)) {
-                die(&format!("invalid redirect URI {bad:?} (absolute, no fragment, https unless loopback)"));
+            if let Some(bad) = uris
+                .iter()
+                .chain(&logout_uris)
+                .find(|u| !tebekey::util::valid_redirect(u))
+            {
+                die(&format!(
+                    "invalid redirect URI {bad:?} (absolute, no fragment, https unless loopback)"
+                ));
             }
             let secret = (!o.flag("public")).then(random_token);
             let c = Client {
@@ -343,7 +461,9 @@ fn main() {
                 redirect_uris: uris,
                 post_logout_uris: logout_uris,
             };
-            open_db(&o).create_client(&c, now()).unwrap_or_else(|e| die(&e));
+            open_db(&o)
+                .create_client(&c, now())
+                .unwrap_or_else(|e| die(&e));
             println!("client {id} created");
             match secret {
                 Some(s) => println!("client_secret: {s}   (shown once)"),

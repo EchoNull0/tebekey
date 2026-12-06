@@ -18,13 +18,18 @@ pub struct Vault {
 
 impl Vault {
     pub fn from_key(key: &[u8; 32]) -> Vault {
-        Vault { cipher: XChaCha20Poly1305::new(&Key::from(*key)) }
+        Vault {
+            cipher: XChaCha20Poly1305::new(&Key::from(*key)),
+        }
     }
 
     /// `text` is the base64url form printed by `tebekey master-key generate`.
     pub fn from_encoded(text: &str) -> Result<Vault, String> {
-        let bytes = crate::util::b64_decode(text.trim()).ok_or("the master key is not valid base64url")?;
-        let key: [u8; 32] = bytes.try_into().map_err(|_| "the master key must be exactly 32 bytes".to_string())?;
+        let bytes =
+            crate::util::b64_decode(text.trim()).ok_or("the master key is not valid base64url")?;
+        let key: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| "the master key must be exactly 32 bytes".to_string())?;
         Ok(Vault::from_key(&key))
     }
 
@@ -34,7 +39,16 @@ impl Vault {
 
     pub fn seal(&self, aad: &str, plain: &[u8]) -> Vec<u8> {
         let nonce = crate::util::random_bytes::<24>();
-        let ct = self.cipher.encrypt(&XNonce::from(nonce), Payload { msg: plain, aad: aad.as_bytes() }).expect("encryption cannot fail");
+        let ct = self
+            .cipher
+            .encrypt(
+                &XNonce::from(nonce),
+                Payload {
+                    msg: plain,
+                    aad: aad.as_bytes(),
+                },
+            )
+            .expect("encryption cannot fail");
         let mut out = MARKER.to_vec();
         out.extend_from_slice(&nonce);
         out.extend_from_slice(&ct);
@@ -48,8 +62,17 @@ impl Vault {
         let (nonce, ct) = stored[MARKER.len()..].split_at(24);
         let nonce = XNonce::try_from(nonce).map_err(|_| "bad nonce".to_string())?;
         self.cipher
-            .decrypt(&nonce, Payload { msg: ct, aad: aad.as_bytes() })
-            .map_err(|_| "cannot decrypt a stored secret: wrong master key, or the data was altered".to_string())
+            .decrypt(
+                &nonce,
+                Payload {
+                    msg: ct,
+                    aad: aad.as_bytes(),
+                },
+            )
+            .map_err(|_| {
+                "cannot decrypt a stored secret: wrong master key, or the data was altered"
+                    .to_string()
+            })
     }
 }
 
@@ -87,7 +110,11 @@ mod tests {
         assert!(!sealed.windows(12).any(|w| w == b"secret bytes"));
         assert_eq!(v.open("row:a", &sealed).unwrap(), b"secret bytes");
         assert!(v.open("row:b", &sealed).is_err(), "bound to its row");
-        assert_ne!(v.seal("row:a", b"x"), v.seal("row:a", b"x"), "fresh nonce every time");
+        assert_ne!(
+            v.seal("row:a", b"x"),
+            v.seal("row:a", b"x"),
+            "fresh nonce every time"
+        );
     }
 
     #[test]
@@ -108,7 +135,11 @@ mod tests {
         let v = Vault::from_key(&[1u8; 32]);
         assert_eq!(open_opt(Some(&v), "r", b"plain").unwrap(), b"plain");
         let sealed = v.seal("r", b"x");
-        assert!(open_opt(None, "r", &sealed).unwrap_err().contains("master key"));
+        assert!(
+            open_opt(None, "r", &sealed)
+                .unwrap_err()
+                .contains("master key")
+        );
     }
 
     #[test]

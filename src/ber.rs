@@ -77,7 +77,9 @@ pub fn children(input: &[u8]) -> Result<Vec<Tlv<'_>>, BerError> {
 /// Total size of the message that starts `header`, if enough bytes are there
 /// to tell. A message must be a SEQUENCE.
 pub fn frame_len(header: &[u8]) -> Result<Option<usize>, BerError> {
-    let Some(&id) = header.first() else { return Ok(None) };
+    let Some(&id) = header.first() else {
+        return Ok(None);
+    };
     if id != 0x30 {
         return Err(BerError::Invalid("message is not a SEQUENCE"));
     }
@@ -92,7 +94,10 @@ pub fn int_value(content: &[u8]) -> Result<i64, BerError> {
     if content.is_empty() || content.len() > 8 {
         return Err(BerError::Invalid("integer size"));
     }
-    if content.len() > 1 && ((content[0] == 0 && content[1] & 0x80 == 0) || (content[0] == 0xff && content[1] & 0x80 != 0)) {
+    if content.len() > 1
+        && ((content[0] == 0 && content[1] & 0x80 == 0)
+            || (content[0] == 0xff && content[1] & 0x80 != 0))
+    {
         return Err(BerError::Invalid("non-minimal integer"));
     }
     let mut v: i64 = if content[0] & 0x80 != 0 { -1 } else { 0 };
@@ -127,7 +132,10 @@ pub fn tlv(id: u8, content: &[u8]) -> Vec<u8> {
 pub fn enc_int(id: u8, v: i64) -> Vec<u8> {
     let bytes = v.to_be_bytes();
     let mut start = 0;
-    while start < 7 && ((bytes[start] == 0 && bytes[start + 1] & 0x80 == 0) || (bytes[start] == 0xff && bytes[start + 1] & 0x80 != 0)) {
+    while start < 7
+        && ((bytes[start] == 0 && bytes[start + 1] & 0x80 == 0)
+            || (bytes[start] == 0xff && bytes[start + 1] & 0x80 != 0))
+    {
         start += 1;
     }
     tlv(id, &bytes[start..])
@@ -147,7 +155,21 @@ mod tests {
 
     #[test]
     fn int_roundtrip() {
-        for v in [0, 1, 127, 128, 255, 256, -1, -128, -129, 65535, 1 << 31, i64::MAX, i64::MIN] {
+        for v in [
+            0,
+            1,
+            127,
+            128,
+            255,
+            256,
+            -1,
+            -128,
+            -129,
+            65535,
+            1 << 31,
+            i64::MAX,
+            i64::MIN,
+        ] {
             let e = enc_int(0x02, v);
             let (t, rest) = parse(&e).unwrap();
             assert!(rest.is_empty());

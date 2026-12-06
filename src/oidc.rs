@@ -8,8 +8,8 @@ use crate::store::{AccessToken, AuthCode, Client, Db, RefreshLookup, RefreshToke
 use crate::util::*;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::{Mutex, RwLock};
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Mutex, RwLock};
 
 pub const CODE_TTL: i64 = 60;
 pub const ACCESS_TTL: i64 = 3600;
@@ -44,7 +44,10 @@ impl Response {
     pub(crate) fn new(status: u16, content_type: &str, body: impl Into<Vec<u8>>) -> Response {
         Response {
             status,
-            headers: vec![("content-type".into(), content_type.into()), ("cache-control".into(), "no-store".into())],
+            headers: vec![
+                ("content-type".into(), content_type.into()),
+                ("cache-control".into(), "no-store".into()),
+            ],
             body: body.into(),
         }
     }
@@ -62,7 +65,8 @@ impl Response {
             "content-security-policy".into(),
             "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'".into(),
         ));
-        r.headers.push(("x-content-type-options".into(), "nosniff".into()));
+        r.headers
+            .push(("x-content-type-options".into(), "nosniff".into()));
         r
     }
 
@@ -83,7 +87,10 @@ impl Response {
     }
 
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -94,7 +101,7 @@ pub enum AuthFailure {
     /// The password was right but the account has a second factor: the
     /// caller must collect and check a code (see `verify_second_factor`).
     /// Callers that do not know about this simply fail the login.
-    NeedsCode(crate::store::User),
+    NeedsCode(Box<crate::store::User>),
 }
 
 pub(crate) enum LoginStep {
@@ -120,7 +127,13 @@ impl Provider {
         if db.keys()?.is_empty() {
             Self::rotate_key(&db)?;
         }
-        let p = Provider { db, issuer, keys: RwLock::new(vec![]), offset: AtomicI64::new(0), failures: Mutex::new(HashMap::new()) };
+        let p = Provider {
+            db,
+            issuer,
+            keys: RwLock::new(vec![]),
+            offset: AtomicI64::new(0),
+            failures: Mutex::new(HashMap::new()),
+        };
         p.reload_keys()?;
         Ok(p)
     }
@@ -147,7 +160,11 @@ impl Provider {
     fn sign(&self, claims: &Value) -> String {
         let keys = self.keys.read().unwrap_or_else(|p| p.into_inner());
         let now = self.now();
-        let k = keys.iter().find(|(created, _)| created + KEY_PUBLISH_DELAY <= now).or(keys.last()).expect("at least one key");
+        let k = keys
+            .iter()
+            .find(|(created, _)| created + KEY_PUBLISH_DELAY <= now)
+            .or(keys.last())
+            .expect("at least one key");
         k.1.sign(claims)
     }
 
@@ -155,8 +172,19 @@ impl Provider {
     /// it). Values are scrubbed so a hostile user name cannot forge log lines.
     /// No passwords, codes or tokens are ever logged.
     pub fn audit(&self, event: &str, who: &str, detail: &str) {
-        let clean = |s: &str| s.chars().map(|c| if c.is_control() || c == ' ' { '_' } else { c }).take(80).collect::<String>();
-        eprintln!("{} audit {} user={} {}", iso8601(self.now()), event, clean(who), clean(detail));
+        let clean = |s: &str| {
+            s.chars()
+                .map(|c| if c.is_control() || c == ' ' { '_' } else { c })
+                .take(80)
+                .collect::<String>()
+        };
+        eprintln!(
+            "{} audit {} user={} {}",
+            iso8601(self.now()),
+            event,
+            clean(who),
+            clean(detail)
+        );
     }
 
     pub fn now(&self) -> i64 {
@@ -222,8 +250,15 @@ impl Provider {
     }
 
     fn jwks(&self) -> Response {
-        let keys: Vec<Value> = self.keys.read().unwrap_or_else(|p| p.into_inner()).iter().map(|(_, k)| k.jwk()).collect();
-        Response::json(200, &json!({ "keys": keys })).with_header("cache-control", "public, max-age=300".into())
+        let keys: Vec<Value> = self
+            .keys
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .map(|(_, k)| k.jwk())
+            .collect();
+        Response::json(200, &json!({ "keys": keys }))
+            .with_header("cache-control", "public, max-age=300".into())
     }
 
     // ---- /authorize ----
@@ -240,13 +275,17 @@ impl Provider {
         }
         // Until the client and redirect_uri are verified, errors are shown to
         // the user and never redirected (open redirect protection).
-        let Some(client_id) = map.get("client_id") else { return error_page("client_id is missing.") };
+        let Some(client_id) = map.get("client_id") else {
+            return error_page("client_id is missing.");
+        };
         let client = match self.db.client(client_id) {
             Ok(Some(c)) => c,
             Ok(None) => return error_page("Unknown client."),
             Err(_) => return error_page("Server error."),
         };
-        let Some(redirect_uri) = map.get("redirect_uri") else { return error_page("redirect_uri is missing.") };
+        let Some(redirect_uri) = map.get("redirect_uri") else {
+            return error_page("redirect_uri is missing.");
+        };
         if !client.redirect_uris.iter().any(|u| u == redirect_uri) {
             return error_page("redirect_uri is not registered for this client.");
         }
@@ -254,7 +293,10 @@ impl Provider {
         let fail = |code: &str, desc: &str| self.error_redirect(redirect_uri, state, code, desc);
 
         if map.get("response_type") != Some(&"code") {
-            return fail("unsupported_response_type", "only response_type=code is supported");
+            return fail(
+                "unsupported_response_type",
+                "only response_type=code is supported",
+            );
         }
         let scope = map.get("scope").copied().unwrap_or("");
         let scopes: Vec<&str> = scope.split(' ').filter(|s| !s.is_empty()).collect();
@@ -268,16 +310,26 @@ impl Provider {
                     return fail("invalid_request", "code_challenge_method must be S256");
                 }
                 // base64url of a SHA-256 digest is exactly 43 characters.
-                if ch.len() != 43 || !ch.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+                if ch.len() != 43
+                    || !ch
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                {
                     return fail("invalid_request", "malformed code_challenge");
                 }
             }
             None => {
                 if client.secret_hash.is_none() {
-                    return fail("invalid_request", "public clients must use PKCE (code_challenge)");
+                    return fail(
+                        "invalid_request",
+                        "public clients must use PKCE (code_challenge)",
+                    );
                 }
                 if map.contains_key("code_challenge_method") {
-                    return fail("invalid_request", "code_challenge_method without code_challenge");
+                    return fail(
+                        "invalid_request",
+                        "code_challenge_method without code_challenge",
+                    );
                 }
             }
         }
@@ -291,7 +343,11 @@ impl Provider {
         };
 
         let now = self.now();
-        let session = if prompt == "login" { None } else { self.current_session(req, now) };
+        let session = if prompt == "login" {
+            None
+        } else {
+            self.current_session(req, now)
+        };
         let session = session.filter(|s| max_age.is_none_or(|m| now - s.auth_time <= m));
 
         let issue = |user_id: &str, auth_time: i64| -> Response {
@@ -317,10 +373,10 @@ impl Provider {
             Response::redirect(303, &append_query(redirect_uri, &q))
         };
 
-        if let Some(s) = session {
-            if req.method == "GET" || req.body.is_empty() {
-                return issue(&s.user_id, s.auth_time);
-            }
+        if let Some(s) = session
+            && (req.method == "GET" || req.body.is_empty())
+        {
+            return issue(&s.user_id, s.auth_time);
         }
         if prompt == "none" {
             return fail("login_required", "no active session");
@@ -328,34 +384,62 @@ impl Provider {
 
         if req.method == "GET" {
             let csrf = random_token();
-            return login_page(&req.query, &client, &csrf, None).with_header("set-cookie", self.cookie("wk_csrf", &csrf, 600));
+            return login_page(&req.query, &client, &csrf, None)
+                .with_header("set-cookie", self.cookie("wk_csrf", &csrf, 600));
         }
 
         // POST: credentials.
-        let Some(form) = parse_form(&req.body) else { return error_page("The form is malformed.") };
-        let field = |n: &str| form.iter().find(|(k, _)| k == n).map(|(_, v)| v.as_str()).unwrap_or("");
+        let Some(form) = parse_form(&req.body) else {
+            return error_page("The form is malformed.");
+        };
+        let field = |n: &str| {
+            form.iter()
+                .find(|(k, _)| k == n)
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("")
+        };
         let cookie_csrf = cookie_value(req.cookie.as_deref(), "wk_csrf").unwrap_or_default();
         if cookie_csrf.is_empty() || !ct_eq(cookie_csrf.as_bytes(), field("csrf").as_bytes()) {
             return error_page("The login form expired. Go back and try again.");
         }
         let new_csrf = random_token();
         let retry = |msg: &str| {
-            login_page(&req.query, &client, &new_csrf, Some(msg)).with_header("set-cookie", self.cookie("wk_csrf", &new_csrf, 600))
+            login_page(&req.query, &client, &new_csrf, Some(msg))
+                .with_header("set-cookie", self.cookie("wk_csrf", &new_csrf, 600))
         };
         let user = match self.process_login(&|n| field(n).to_string()) {
             LoginStep::Done(u) => u,
             LoginStep::Retry(m) => return retry(&m),
             LoginStep::NeedCode { token, msg } => {
-                return code_form(&format!("/authorize?{}", req.query), &[], &client.name, &new_csrf, &token, msg.as_deref())
-                    .with_header("set-cookie", self.cookie("wk_csrf", &new_csrf, 600));
+                return code_form(
+                    &format!("/authorize?{}", req.query),
+                    &[],
+                    &client.name,
+                    &new_csrf,
+                    &token,
+                    msg.as_deref(),
+                )
+                .with_header("set-cookie", self.cookie("wk_csrf", &new_csrf, 600));
             }
         };
         let session_token = random_token();
-        if self.db.insert_session(&token_hash(&session_token), &user.id, now, now + SESSION_TTL).is_err() {
+        if self
+            .db
+            .insert_session(
+                &token_hash(&session_token),
+                &user.id,
+                now,
+                now + SESSION_TTL,
+            )
+            .is_err()
+        {
             return fail("server_error", "could not create a session");
         }
         issue(&user.id, now)
-            .with_header("set-cookie", self.cookie("wk_session", &session_token, SESSION_TTL))
+            .with_header(
+                "set-cookie",
+                self.cookie("wk_session", &session_token, SESSION_TTL),
+            )
             .with_header("set-cookie", self.cookie("wk_csrf", "", 0))
     }
 
@@ -374,11 +458,17 @@ impl Provider {
         if mfa_token.is_empty() {
             return match self.authenticate(&field("username"), &field("password")) {
                 Ok(u) => LoginStep::Done(u),
-                Err(AuthFailure::Locked) => LoginStep::Retry("Too many failed attempts. Try again in a few minutes.".into()),
+                Err(AuthFailure::Locked) => {
+                    LoginStep::Retry("Too many failed attempts. Try again in a few minutes.".into())
+                }
                 Err(AuthFailure::Invalid) => LoginStep::Retry("Wrong username or password.".into()),
                 Err(AuthFailure::NeedsCode(u)) => {
                     let token = random_token();
-                    if self.db.create_mfa(&token_hash(&token), &u.id, now + MFA_TTL).is_err() {
+                    if self
+                        .db
+                        .create_mfa(&token_hash(&token), &u.id, now + MFA_TTL)
+                        .is_err()
+                    {
                         return LoginStep::Retry("Server error.".into());
                     }
                     LoginStep::NeedCode { token, msg: None }
@@ -386,14 +476,23 @@ impl Provider {
             };
         }
         let hash = token_hash(&mfa_token);
-        let expired = || LoginStep::Retry("That sign-in step expired or ran out of tries. Start again.".into());
-        let Ok(Some(uid)) = self.db.mfa_attempt(&hash, now) else { return expired() };
-        let Ok(Some(user)) = self.db.user_by_id(&uid).map(|u| u.filter(|u| !u.disabled)) else { return expired() };
+        let expired = || {
+            LoginStep::Retry("That sign-in step expired or ran out of tries. Start again.".into())
+        };
+        let Ok(Some(uid)) = self.db.mfa_attempt(&hash, now) else {
+            return expired();
+        };
+        let Ok(Some(user)) = self.db.user_by_id(&uid).map(|u| u.filter(|u| !u.disabled)) else {
+            return expired();
+        };
         if self.verify_second_factor(&user, &field("code")) {
             let _ = self.db.delete_mfa(&hash);
             LoginStep::Done(user)
         } else {
-            LoginStep::NeedCode { token: mfa_token, msg: Some("Wrong code.".into()) }
+            LoginStep::NeedCode {
+                token: mfa_token,
+                msg: Some("Wrong code.".into()),
+            }
         }
     }
 
@@ -404,8 +503,11 @@ impl Provider {
         if self.locked_out(&user.username, now) {
             return false;
         }
-        let Ok(Some(secret)) = self.db.totp_secret(&user.id) else { return false };
-        let ok = crate::totp::check(&secret, code, now).is_some_and(|step| self.db.use_totp_step(&user.id, step).unwrap_or(false));
+        let Ok(Some(secret)) = self.db.totp_secret(&user.id) else {
+            return false;
+        };
+        let ok = crate::totp::check(&secret, code, now)
+            .is_some_and(|step| self.db.use_totp_step(&user.id, step).unwrap_or(false));
         if ok {
             self.audit("login.ok", &user.username, "password+totp");
             self.clear_failures(&user.username);
@@ -418,9 +520,18 @@ impl Provider {
 
     /// LDAP has one secret field: for accounts with a second factor it must
     /// be the password followed by the 6-digit code.
-    pub fn authenticate_combined(&self, username: &str, secret: &str) -> Result<crate::store::User, AuthFailure> {
+    pub fn authenticate_combined(
+        &self,
+        username: &str,
+        secret: &str,
+    ) -> Result<crate::store::User, AuthFailure> {
         let uname = username.to_lowercase();
-        let has_totp = self.db.user_by_name(&uname).ok().flatten().is_some_and(|u| self.db.totp_secret(&u.id).ok().flatten().is_some());
+        let has_totp = self
+            .db
+            .user_by_name(&uname)
+            .ok()
+            .flatten()
+            .is_some_and(|u| self.db.totp_secret(&u.id).ok().flatten().is_some());
         if !has_totp {
             return match self.authenticate(username, secret) {
                 Err(AuthFailure::NeedsCode(_)) => Err(AuthFailure::Invalid),
@@ -428,10 +539,18 @@ impl Provider {
             };
         }
         let cut = secret.len().saturating_sub(crate::totp::DIGITS as usize);
-        let (password, code) = if secret.is_char_boundary(cut) { secret.split_at(cut) } else { (secret, "") };
+        let (password, code) = if secret.is_char_boundary(cut) {
+            secret.split_at(cut)
+        } else {
+            (secret, "")
+        };
         match self.authenticate(username, password) {
             Err(AuthFailure::NeedsCode(u)) => {
-                if self.verify_second_factor(&u, code) { Ok(u) } else { Err(AuthFailure::Invalid) }
+                if self.verify_second_factor(&u, code) {
+                    Ok(*u)
+                } else {
+                    Err(AuthFailure::Invalid)
+                }
             }
             Ok(_) => Err(AuthFailure::Invalid), // cannot happen for a TOTP account
             Err(e) => Err(e),
@@ -440,7 +559,11 @@ impl Provider {
 
     /// Password check shared by every protocol (web login, LDAP bind): same
     /// lockout, same timing for unknown users, disabled users never pass.
-    pub fn authenticate(&self, username: &str, password: &str) -> Result<crate::store::User, AuthFailure> {
+    pub fn authenticate(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> Result<crate::store::User, AuthFailure> {
         let now = self.now();
         let username = username.to_lowercase(); // user names are stored lower-case
         let username = username.as_str();
@@ -454,7 +577,7 @@ impl Provider {
             (true, Some(u)) => {
                 if self.db.totp_secret(&u.id).ok().flatten().is_some() {
                     self.audit("login.password_ok_code_needed", username, "");
-                    return Err(AuthFailure::NeedsCode(u));
+                    return Err(AuthFailure::NeedsCode(Box::new(u)));
                 }
                 self.audit("login.ok", username, "password");
                 self.clear_failures(username);
@@ -478,8 +601,18 @@ impl Provider {
         format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}")
     }
 
-    fn error_redirect(&self, redirect_uri: &str, state: Option<&str>, code: &str, desc: &str) -> Response {
-        let mut q = format!("error={}&error_description={}", percent_encode(code), percent_encode(desc));
+    fn error_redirect(
+        &self,
+        redirect_uri: &str,
+        state: Option<&str>,
+        code: &str,
+        desc: &str,
+    ) -> Response {
+        let mut q = format!(
+            "error={}&error_description={}",
+            percent_encode(code),
+            percent_encode(desc)
+        );
         if let Some(s) = state {
             q.push_str(&format!("&state={}", percent_encode(s)));
         }
@@ -512,17 +645,29 @@ impl Provider {
     }
 
     fn clear_failures(&self, username: &str) {
-        self.failures.lock().unwrap_or_else(|p| p.into_inner()).remove(username);
+        self.failures
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(username);
     }
 
     // ---- /token ----
 
     fn token(&self, req: &Request) -> Response {
-        let is_form = req.content_type.as_deref().is_some_and(|c| c.starts_with("application/x-www-form-urlencoded"));
+        let is_form = req
+            .content_type
+            .as_deref()
+            .is_some_and(|c| c.starts_with("application/x-www-form-urlencoded"));
         if !is_form {
-            return token_error(400, "invalid_request", "content-type must be application/x-www-form-urlencoded");
+            return token_error(
+                400,
+                "invalid_request",
+                "content-type must be application/x-www-form-urlencoded",
+            );
         }
-        let Some(form) = parse_form(&req.body) else { return token_error(400, "invalid_request", "malformed body") };
+        let Some(form) = parse_form(&req.body) else {
+            return token_error(400, "invalid_request", "malformed body");
+        };
         let mut map: HashMap<&str, &str> = HashMap::new();
         for (k, v) in &form {
             if map.insert(k, v).is_some() {
@@ -536,12 +681,18 @@ impl Provider {
         match map.get("grant_type").copied() {
             Some("authorization_code") => self.grant_code(&client, &map),
             Some("refresh_token") => self.grant_refresh(&client, &map),
-            _ => token_error(400, "unsupported_grant_type", "supported: authorization_code, refresh_token"),
+            _ => token_error(
+                400,
+                "unsupported_grant_type",
+                "supported: authorization_code, refresh_token",
+            ),
         }
     }
 
     fn grant_code(&self, client: &Client, map: &HashMap<&str, &str>) -> Response {
-        let Some(code) = map.get("code") else { return token_error(400, "invalid_request", "code is missing") };
+        let Some(code) = map.get("code") else {
+            return token_error(400, "invalid_request", "code is missing");
+        };
         let now = self.now();
         let ac = match self.db.take_code(&token_hash(code)) {
             Ok(Some(a)) => a,
@@ -558,19 +709,41 @@ impl Provider {
             let Some(v) = map.get("code_verifier") else {
                 return token_error(400, "invalid_grant", "code_verifier is missing");
             };
-            let valid_chars = v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'));
-            if !(43..=128).contains(&v.len()) || !valid_chars || !ct_eq(b64(&sha256(v.as_bytes())).as_bytes(), challenge.as_bytes()) {
+            let valid_chars = v
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'));
+            if !(43..=128).contains(&v.len())
+                || !valid_chars
+                || !ct_eq(b64(&sha256(v.as_bytes())).as_bytes(), challenge.as_bytes())
+            {
                 return token_error(400, "invalid_grant", "code_verifier does not match");
             }
         } else if map.contains_key("code_verifier") {
-            return token_error(400, "invalid_grant", "code_verifier sent but the request had no code_challenge");
+            return token_error(
+                400,
+                "invalid_grant",
+                "code_verifier sent but the request had no code_challenge",
+            );
         }
-        let family = ac.scope.split(' ').any(|s| s == "offline_access").then(random_token);
-        self.issue_tokens(client, &ac.user_id, &ac.scope, ac.auth_time, ac.nonce.as_deref(), family)
+        let family = ac
+            .scope
+            .split(' ')
+            .any(|s| s == "offline_access")
+            .then(random_token);
+        self.issue_tokens(
+            client,
+            &ac.user_id,
+            &ac.scope,
+            ac.auth_time,
+            ac.nonce.as_deref(),
+            family,
+        )
     }
 
     fn grant_refresh(&self, client: &Client, map: &HashMap<&str, &str>) -> Response {
-        let Some(rt) = map.get("refresh_token") else { return token_error(400, "invalid_request", "refresh_token is missing") };
+        let Some(rt) = map.get("refresh_token") else {
+            return token_error(400, "invalid_request", "refresh_token is missing");
+        };
         let invalid = || token_error(400, "invalid_grant", "invalid or expired refresh token");
         // The scope may be narrowed, never widened. A request that is
         // refused here leaves the token usable.
@@ -578,38 +751,77 @@ impl Provider {
         let scope_ok = |t: &RefreshToken| match &requested {
             Some(req) => {
                 let have: Vec<&str> = t.scope.split(' ').collect();
-                req.split(' ').filter(|s| !s.is_empty()).all(|s| have.contains(&s))
+                req.split(' ')
+                    .filter(|s| !s.is_empty())
+                    .all(|s| have.contains(&s))
             }
             None => true,
         };
         let cid = client.client_id.clone();
-        let t: RefreshToken = match self.db.use_refresh(&token_hash(rt), self.now(), &|t| t.client_id == cid && scope_ok(t)) {
+        let t: RefreshToken = match self.db.use_refresh(&token_hash(rt), self.now(), &|t| {
+            t.client_id == cid && scope_ok(t)
+        }) {
             Ok(RefreshLookup::Ok(t)) => t,
             Ok(RefreshLookup::Rejected(t)) if t.client_id != client.client_id => {
                 let _ = self.db.revoke_refresh_family(&t.family);
                 return invalid();
             }
-            Ok(RefreshLookup::Rejected(_)) => return token_error(400, "invalid_scope", "scope exceeds the original grant"),
+            Ok(RefreshLookup::Rejected(_)) => {
+                return token_error(400, "invalid_scope", "scope exceeds the original grant");
+            }
             Ok(RefreshLookup::NotFound) => return invalid(),
-            Ok(RefreshLookup::Reused) => return {
-                self.audit("token.refresh_reuse_revoked", "-", &format!("client={}", client.client_id));
-                token_error(400, "invalid_grant", "refresh token was already used; the session is revoked")
-            },
+            Ok(RefreshLookup::Reused) => {
+                return {
+                    self.audit(
+                        "token.refresh_reuse_revoked",
+                        "-",
+                        &format!("client={}", client.client_id),
+                    );
+                    token_error(
+                        400,
+                        "invalid_grant",
+                        "refresh token was already used; the session is revoked",
+                    )
+                };
+            }
             Err(_) => return token_error(500, "server_error", "storage error"),
         };
         let scope = requested.unwrap_or_else(|| t.scope.clone());
-        self.issue_tokens(client, &t.user_id, &scope, t.auth_time, None, Some(t.family))
+        self.issue_tokens(
+            client,
+            &t.user_id,
+            &scope,
+            t.auth_time,
+            None,
+            Some(t.family),
+        )
     }
 
-    fn issue_tokens(&self, client: &Client, user_id: &str, scope: &str, auth_time: i64, nonce: Option<&str>, refresh_family: Option<String>) -> Response {
+    fn issue_tokens(
+        &self,
+        client: &Client,
+        user_id: &str,
+        scope: &str,
+        auth_time: i64,
+        nonce: Option<&str>,
+        refresh_family: Option<String>,
+    ) -> Response {
         let now = self.now();
         let user = match self.db.user_by_id(user_id) {
             Ok(Some(u)) if !u.disabled => u,
             _ => return token_error(400, "invalid_grant", "the user is not available"),
         };
         let access = random_token();
-        let at = AccessToken { client_id: client.client_id.clone(), user_id: user.id.clone(), scope: scope.to_string() };
-        if self.db.insert_access_token(&token_hash(&access), &at, now + ACCESS_TTL).is_err() {
+        let at = AccessToken {
+            client_id: client.client_id.clone(),
+            user_id: user.id.clone(),
+            scope: scope.to_string(),
+        };
+        if self
+            .db
+            .insert_access_token(&token_hash(&access), &at, now + ACCESS_TTL)
+            .is_err()
+        {
             return token_error(500, "server_error", "storage error");
         }
         let at_hash = b64(&sha256(access.as_bytes())[..16]);
@@ -631,11 +843,25 @@ impl Provider {
             let expires = (now + REFRESH_TTL).min(auth_time.saturating_add(REFRESH_MAX_AGE));
             if expires <= now {
                 let _ = self.db.revoke_refresh_family(&family);
-                return token_error(400, "invalid_grant", "the refresh chain reached its maximum age; sign in again");
+                return token_error(
+                    400,
+                    "invalid_grant",
+                    "the refresh chain reached its maximum age; sign in again",
+                );
             }
             let rt = random_token();
-            let row = RefreshToken { family, client_id: client.client_id.clone(), user_id: user.id.clone(), scope: scope.to_string(), auth_time };
-            if self.db.insert_refresh(&token_hash(&rt), &row, expires).is_err() {
+            let row = RefreshToken {
+                family,
+                client_id: client.client_id.clone(),
+                user_id: user.id.clone(),
+                scope: scope.to_string(),
+                auth_time,
+            };
+            if self
+                .db
+                .insert_refresh(&token_hash(&rt), &row, expires)
+                .is_err()
+            {
                 return token_error(500, "server_error", "storage error");
             }
             out["refresh_token"] = json!(rt);
@@ -643,7 +869,11 @@ impl Provider {
         Response::json(200, &out)
     }
 
-    fn authenticate_client(&self, req: &Request, map: &HashMap<&str, &str>) -> Result<Client, Response> {
+    fn authenticate_client(
+        &self,
+        req: &Request,
+        map: &HashMap<&str, &str>,
+    ) -> Result<Client, Response> {
         let invalid = |basic: bool| {
             let mut r = token_error(401, "invalid_client", "client authentication failed");
             if basic {
@@ -653,24 +883,37 @@ impl Provider {
         };
         let mut presented: Option<(String, Option<String>)> = None;
         if let Some(auth) = &req.authorization {
-            let Some(enc) = auth.strip_prefix("Basic ") else { return Err(invalid(true)) };
-            let dec = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, enc.trim()).map_err(|_| invalid(true))?;
+            let Some(enc) = auth.strip_prefix("Basic ") else {
+                return Err(invalid(true));
+            };
+            let dec =
+                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, enc.trim())
+                    .map_err(|_| invalid(true))?;
             let dec = String::from_utf8(dec).map_err(|_| invalid(true))?;
             let (id, secret) = dec.split_once(':').ok_or_else(|| invalid(true))?;
             let id = percent_decode(id).ok_or_else(|| invalid(true))?;
             let secret = percent_decode(secret).ok_or_else(|| invalid(true))?;
             if map.contains_key("client_secret") {
-                return Err(token_error(400, "invalid_request", "more than one client authentication method"));
+                return Err(token_error(
+                    400,
+                    "invalid_request",
+                    "more than one client authentication method",
+                ));
             }
             presented = Some((id, Some(secret)));
         } else if let Some(id) = map.get("client_id") {
-            presented = Some((id.to_string(), map.get("client_secret").map(|s| s.to_string())));
+            presented = Some((
+                id.to_string(),
+                map.get("client_secret").map(|s| s.to_string()),
+            ));
         }
-        let Some((id, secret)) = presented else { return Err(invalid(false)) };
-        if let Some(body_id) = map.get("client_id") {
-            if *body_id != id {
-                return Err(invalid(false));
-            }
+        let Some((id, secret)) = presented else {
+            return Err(invalid(false));
+        };
+        if let Some(body_id) = map.get("client_id")
+            && *body_id != id
+        {
+            return Err(invalid(false));
         }
         let client = match self.db.client(&id) {
             Ok(Some(c)) => c,
@@ -696,13 +939,22 @@ impl Provider {
                 format!("Bearer error=\"invalid_token\", error_description=\"{desc}\""),
             )
         };
-        let Some(token) = req.authorization.as_deref().and_then(|a| a.strip_prefix("Bearer ")) else {
-            return Response::new(401, "text/plain", "").with_header("www-authenticate", "Bearer".into());
+        let Some(token) = req
+            .authorization
+            .as_deref()
+            .and_then(|a| a.strip_prefix("Bearer "))
+        else {
+            return Response::new(401, "text/plain", "")
+                .with_header("www-authenticate", "Bearer".into());
         };
         let Ok(Some(at)) = self.db.access_token(&token_hash(token.trim()), self.now()) else {
             return unauthorized("unknown or expired token");
         };
-        let Ok(Some(user)) = self.db.user_by_id(&at.user_id).map(|u| u.filter(|u| !u.disabled)) else {
+        let Ok(Some(user)) = self
+            .db
+            .user_by_id(&at.user_id)
+            .map(|u| u.filter(|u| !u.disabled))
+        else {
             return unauthorized("user no longer exists");
         };
         let scopes: Vec<&str> = at.scope.split(' ').collect();
@@ -713,10 +965,10 @@ impl Provider {
                 out["name"] = json!(n);
             }
         }
-        if scopes.contains(&"email") {
-            if let Some(m) = &user.email {
-                out["email"] = json!(m);
-            }
+        if scopes.contains(&"email")
+            && let Some(m) = &user.email
+        {
+            out["email"] = json!(m);
         }
         if scopes.contains(&"groups") {
             out["groups"] = json!(self.db.groups_of(&user.id).unwrap_or_default());
@@ -727,7 +979,9 @@ impl Provider {
     // ---- /logout (RP-initiated logout, client_id form) ----
 
     fn logout(&self, req: &Request) -> Response {
-        let Some(params) = parse_form(&req.query) else { return error_page("The request is malformed.") };
+        let Some(params) = parse_form(&req.query) else {
+            return error_page("The request is malformed.");
+        };
         let get = |n: &str| params.iter().find(|(k, _)| k == n).map(|(_, v)| v.as_str());
         let mut target: Option<String> = None;
         if let Some(uri) = get("post_logout_redirect_uri") {
@@ -765,10 +1019,17 @@ impl Provider {
                 html_escape(&req.query),
                 html_escape(&csrf)
             );
-            return Response::html(200, page("Sign out", &body)).with_header("set-cookie", self.cookie("wk_csrf", &csrf, 600));
+            return Response::html(200, page("Sign out", &body))
+                .with_header("set-cookie", self.cookie("wk_csrf", &csrf, 600));
         }
-        let Some(form) = parse_form(&req.body) else { return error_page("The form is malformed.") };
-        let field = form.iter().find(|(k, _)| k == "csrf").map(|(_, v)| v.as_str()).unwrap_or("");
+        let Some(form) = parse_form(&req.body) else {
+            return error_page("The form is malformed.");
+        };
+        let field = form
+            .iter()
+            .find(|(k, _)| k == "csrf")
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("");
         let cookie_csrf = cookie_value(req.cookie.as_deref(), "wk_csrf").unwrap_or_default();
         if cookie_csrf.is_empty() || !ct_eq(cookie_csrf.as_bytes(), field.as_bytes()) {
             return error_page("The form expired. Go back and try again.");
@@ -809,17 +1070,46 @@ pub(crate) fn page(title: &str, inner: &str) -> String {
 }
 
 pub(crate) fn error_page(msg: &str) -> Response {
-    Response::html(400, page("Error", &format!("<h1>Error</h1><p>{}</p>", html_escape(msg))))
+    Response::html(
+        400,
+        page(
+            "Error",
+            &format!("<h1>Error</h1><p>{}</p>", html_escape(msg)),
+        ),
+    )
 }
 
 fn login_page(query: &str, client: &Client, csrf: &str, error: Option<&str>) -> Response {
-    login_form(&format!("/authorize?{query}"), &[], &client.name, csrf, error)
+    login_form(
+        &format!("/authorize?{query}"),
+        &[],
+        &client.name,
+        csrf,
+        error,
+    )
 }
 
 /// Login form posting to `action`, carrying `hidden` fields along.
-pub(crate) fn login_form(action: &str, hidden: &[(&str, &str)], app_name: &str, csrf: &str, error: Option<&str>) -> Response {
-    let err = error.map(|m| format!("<p class=\"err\">{}</p>", html_escape(m))).unwrap_or_default();
-    let hid: String = hidden.iter().map(|(k, v)| format!("<input type=\"hidden\" name=\"{}\" value=\"{}\">", html_escape(k), html_escape(v))).collect();
+pub(crate) fn login_form(
+    action: &str,
+    hidden: &[(&str, &str)],
+    app_name: &str,
+    csrf: &str,
+    error: Option<&str>,
+) -> Response {
+    let err = error
+        .map(|m| format!("<p class=\"err\">{}</p>", html_escape(m)))
+        .unwrap_or_default();
+    let hid: String = hidden
+        .iter()
+        .map(|(k, v)| {
+            format!(
+                "<input type=\"hidden\" name=\"{}\" value=\"{}\">",
+                html_escape(k),
+                html_escape(v)
+            )
+        })
+        .collect();
     let body = format!(
         "<h1>Sign in</h1><p>to continue to {name}</p>{err}\
          <form method=\"post\" action=\"{action}\">\
@@ -838,9 +1128,27 @@ pub(crate) fn login_form(action: &str, hidden: &[(&str, &str)], app_name: &str, 
 }
 
 /// Second step of the login: the code.
-pub(crate) fn code_form(action: &str, hidden: &[(&str, &str)], app_name: &str, csrf: &str, token: &str, error: Option<&str>) -> Response {
-    let err = error.map(|m| format!("<p class=\"err\">{}</p>", html_escape(m))).unwrap_or_default();
-    let hid: String = hidden.iter().map(|(k, v)| format!("<input type=\"hidden\" name=\"{}\" value=\"{}\">", html_escape(k), html_escape(v))).collect();
+pub(crate) fn code_form(
+    action: &str,
+    hidden: &[(&str, &str)],
+    app_name: &str,
+    csrf: &str,
+    token: &str,
+    error: Option<&str>,
+) -> Response {
+    let err = error
+        .map(|m| format!("<p class=\"err\">{}</p>", html_escape(m)))
+        .unwrap_or_default();
+    let hid: String = hidden
+        .iter()
+        .map(|(k, v)| {
+            format!(
+                "<input type=\"hidden\" name=\"{}\" value=\"{}\">",
+                html_escape(k),
+                html_escape(v)
+            )
+        })
+        .collect();
     let body = format!(
         "<h1>Verification code</h1><p>Enter the code from your authenticator app to continue to {name}.</p>{err}\
          <form method=\"post\" action=\"{action}\">\

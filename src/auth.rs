@@ -15,7 +15,10 @@ struct Gate {
 
 fn gate() -> &'static Gate {
     static G: std::sync::OnceLock<Gate> = std::sync::OnceLock::new();
-    G.get_or_init(|| Gate { running: std::sync::Mutex::new(0), freed: std::sync::Condvar::new() })
+    G.get_or_init(|| Gate {
+        running: std::sync::Mutex::new(0),
+        freed: std::sync::Condvar::new(),
+    })
 }
 
 struct Permit;
@@ -42,7 +45,9 @@ impl Drop for Permit {
 
 pub fn hash_password(password: &str) -> Result<String, String> {
     let _permit = Permit::acquire();
-    let h = Argon2::default().hash_password(password.as_bytes()).map_err(|e| e.to_string())?;
+    let h = Argon2::default()
+        .hash_password(password.as_bytes())
+        .map_err(|e| e.to_string())?;
     Ok(h.to_string())
 }
 
@@ -54,16 +59,21 @@ pub fn verify_password(password: &str, stored: Option<&str>) -> bool {
         Some(s) => (s.to_string(), true),
         None => (dummy, false),
     };
-    let Ok(parsed) = PasswordHash::new(&hash) else { return false };
+    let Ok(parsed) = PasswordHash::new(&hash) else {
+        return false;
+    };
     let _permit = Permit::acquire();
-    let ok = Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok();
+    let ok = Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok();
     ok && real
 }
 
 fn dummy_hash() -> String {
     use std::sync::OnceLock;
     static D: OnceLock<String> = OnceLock::new();
-    D.get_or_init(|| hash_password("tebekey-dummy-password").expect("hash")).clone()
+    D.get_or_init(|| hash_password("tebekey-dummy-password").expect("hash"))
+        .clone()
 }
 
 #[cfg(test)]
@@ -73,12 +83,20 @@ mod tests {
     #[test]
     fn parallel_hashing_is_limited_but_all_complete() {
         let h = std::sync::Arc::new(hash_password("pw-for-parallel").unwrap());
-        let threads: Vec<_> = (0..12).map(|_| { let h = h.clone(); std::thread::spawn(move || verify_password("pw-for-parallel", Some(&h))) }).collect();
+        let threads: Vec<_> = (0..12)
+            .map(|_| {
+                let h = h.clone();
+                std::thread::spawn(move || verify_password("pw-for-parallel", Some(&h)))
+            })
+            .collect();
         assert!(threads.into_iter().all(|t| t.join().unwrap()));
         // other tests in this process share the gate, so wait for it to drain
         let start = std::time::Instant::now();
         while *gate().running.lock().unwrap() != 0 {
-            assert!(start.elapsed() < std::time::Duration::from_secs(10), "permits were not returned");
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "permits were not returned"
+            );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
