@@ -25,7 +25,7 @@ fn import_then_export_round_trips_and_skips_existing() {
     std::fs::write(
         &file,
         r#"{"users":[
-            {"username":"alice","password":"correct horse","email":"alice@example.test","name":"Alice","groups":["staff","admins"]},
+            {"username":"alice","password":"correct horse","email":"alice@example.test","name":"Alice","groups":["staff","admins"],"attributes":{"department":["eng","ops"],"employeeNumber":["42"]}},
             {"username":"bob","password":"battery staple","disabled":true}
         ]}"#,
     )
@@ -51,6 +51,14 @@ fn import_then_export_round_trips_and_skips_existing() {
             .as_str()
             .unwrap()
             .starts_with("$argon2")
+    );
+    assert_eq!(
+        alice["attributes"]["department"],
+        serde_json::json!(["eng", "ops"])
+    );
+    assert_eq!(
+        alice["attributes"]["employeeNumber"],
+        serde_json::json!(["42"])
     );
     let bob = users.iter().find(|u| u["username"] == "bob").unwrap();
     assert_eq!(bob["disabled"], true);
@@ -95,4 +103,50 @@ fn a_bad_entry_imports_nothing() {
     assert!(!out.status.success());
     let list = tk(&d, &["user", "list"]);
     assert!(String::from_utf8_lossy(&list.stdout).trim().is_empty());
+}
+
+#[test]
+fn attr_command_and_name_rules() {
+    let d = tmp("attr");
+    let ok = |args: &[&str]| {
+        let o = tk(&d, args);
+        assert!(
+            o.status.success(),
+            "{:?}: {}",
+            args,
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8_lossy(&o.stdout).to_string()
+    };
+    let f = d.join("in.json");
+    std::fs::write(
+        &f,
+        r#"{"users":[{"username":"alice","password":"correct horse"}]}"#,
+    )
+    .unwrap();
+    ok(&["user", "import", f.to_str().unwrap()]);
+    ok(&["user", "attr", "set", "alice", "department", "eng", "ops"]);
+    ok(&["user", "attr", "set", "alice", "department", "sales"]); // replaces
+    assert_eq!(
+        ok(&["user", "attr", "list", "alice"]).trim(),
+        "department\tsales"
+    );
+    // reserved and malformed names are refused, as is an unknown user
+    for bad in [
+        ["uid", "x"],
+        ["MAIL", "x"],
+        ["memberOf", "x"],
+        ["9lives", "x"],
+        ["a b", "x"],
+    ] {
+        let o = tk(&d, &["user", "attr", "set", "alice", bad[0], bad[1]]);
+        assert!(!o.status.success(), "{} must be refused", bad[0]);
+    }
+    assert!(
+        !tk(&d, &["user", "attr", "set", "nobody", "department", "x"])
+            .status
+            .success()
+    );
+    ok(&["user", "attr", "unset", "alice", "department"]);
+    assert_eq!(ok(&["user", "attr", "list", "alice"]).trim(), "");
 }

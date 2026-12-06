@@ -16,6 +16,7 @@ const USAGE: &str = "usage:
   tebekey user passwd USERNAME      (new password from stdin; ends the user's sessions and tokens)
   tebekey user disable|enable USERNAME
   tebekey user totp enable|disable USERNAME   (enable prints the secret and otpauth:// URI once; LDAP then needs password+code)
+  tebekey user attr set USERNAME NAME VALUE [VALUE...] | unset USERNAME NAME | list USERNAME   (custom attributes, released over SAML and LDAP)
   tebekey user list
   tebekey user export               (JSON on stdout: users with password hashes, e-mail, name, disabled flag and groups; not TOTP or passkeys)
   tebekey user import FILE          (the same JSON; per user `password` or an argon2 `password_hash`; existing names are skipped)
@@ -321,6 +322,47 @@ fn main() {
                         _ => die(USAGE),
                     }
                 }
+                "attr" => {
+                    let action = o
+                        .positional
+                        .first()
+                        .map(String::as_str)
+                        .unwrap_or_else(|| die(USAGE));
+                    let user = o.positional.get(1).unwrap_or_else(|| die(USAGE));
+                    let db = open_db(&o);
+                    match action {
+                        "set" => {
+                            let attr = o.positional.get(2).unwrap_or_else(|| die(USAGE));
+                            let values: Vec<String> = o.positional[3..].to_vec();
+                            if !db
+                                .set_user_attr(user, attr, &values)
+                                .unwrap_or_else(|e| die(&e))
+                            {
+                                die("no such user");
+                            }
+                            println!("{user}: {attr} = {}", values.join(", "));
+                        }
+                        "unset" => {
+                            let attr = o.positional.get(2).unwrap_or_else(|| die(USAGE));
+                            if !db.unset_user_attr(user, attr).unwrap_or_else(|e| die(&e)) {
+                                die("that user has no such attribute");
+                            }
+                            println!("{user}: {attr} removed");
+                        }
+                        "list" => {
+                            let u = db
+                                .list_users()
+                                .unwrap_or_else(|e| die(&e))
+                                .into_iter()
+                                .find(|u| u.username == *user)
+                                .unwrap_or_else(|| die("no such user"));
+                            for (n, v) in db.user_attrs(&u.id).unwrap_or_else(|e| die(&e)) {
+                                println!("{n}\t{}", v.join(", "));
+                            }
+                        }
+                        _ => die(USAGE),
+                    }
+                }
                 "export" => {
                     let db = open_db(&o);
                     let users = db.list_users().unwrap_or_else(|e| die(&e));
@@ -340,6 +382,23 @@ fn main() {
                         })
                         .collect();
                     let all: Vec<&str> = groups.iter().map(|(n, _)| n.as_str()).collect();
+                    let attrs = db.all_user_attrs().unwrap_or_else(|e| die(&e));
+                    let list: Vec<serde_json::Value> = list
+                        .into_iter()
+                        .zip(users.iter())
+                        .map(|(mut v, u)| {
+                            let m: serde_json::Map<String, serde_json::Value> = attrs
+                                .get(&u.id)
+                                .into_iter()
+                                .flatten()
+                                .map(|(n, vals)| (n.clone(), serde_json::json!(vals)))
+                                .collect();
+                            if !m.is_empty() {
+                                v["attributes"] = serde_json::Value::Object(m);
+                            }
+                            v
+                        })
+                        .collect();
                     println!(
                         "{}",
                         serde_json::to_string_pretty(
@@ -383,6 +442,25 @@ fn main() {
                                     .collect()
                             })
                             .unwrap_or_default();
+                        let mut attrs: Vec<(String, Vec<String>)> = vec![];
+                        if let Some(m) = u.get("attributes").and_then(|v| v.as_object()) {
+                            for (an, av) in m {
+                                let vals: Vec<String> = av
+                                    .as_array()
+                                    .map(|a| {
+                                        a.iter()
+                                            .filter_map(|x| x.as_str().map(String::from))
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                if !tebekey::store::valid_attr_name(an) || vals.is_empty() {
+                                    die(&format!(
+                                        "{name}: bad attribute {an:?} (a name that is not reserved, and a list of strings)"
+                                    ));
+                                }
+                                attrs.push((an.clone(), vals));
+                            }
+                        }
                         plan.push((
                             name.to_string(),
                             hash,
@@ -390,11 +468,12 @@ fn main() {
                             str_of("name").map(String::from),
                             u.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false),
                             groups,
+                            attrs,
                         ));
                     }
                     let db = open_db(&o);
                     let (mut added, mut skipped) = (0, 0);
-                    for (name, hash, email, full, disabled, groups) in plan {
+                    for (name, hash, email, full, disabled, groups, attrs) in plan {
                         let id = random_token()[..22].to_string();
                         if db
                             .create_user(
@@ -419,6 +498,10 @@ fn main() {
                                 let _ = db.create_group(&g, now());
                             }
                             db.add_member(&g, &name).unwrap_or_else(|e| die(&e));
+                        }
+                        for (an, av) in attrs {
+                            db.set_user_attr(&name, &an, &av)
+                                .unwrap_or_else(|e| die(&e));
                         }
                         added += 1;
                     }

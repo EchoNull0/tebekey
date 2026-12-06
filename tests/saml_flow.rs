@@ -820,3 +820,34 @@ fn now_secs() -> i64 {
         .unwrap()
         .as_secs() as i64
 }
+
+#[test]
+fn custom_attributes_are_released_in_the_assertion() {
+    let p = setup();
+    p.db.set_user_attr("alice", "department", &["eng".into(), "ops".into()])
+        .unwrap();
+    p.db.set_user_attr("alice", "employeeNumber", &["42".into()])
+        .unwrap();
+    assert!(
+        p.db.set_user_attr("alice", "mail", &["x".into()]).is_err(),
+        "reserved"
+    );
+    let (page, _) = login(&p, &authn_xml("_c1", ""), "");
+    let xml = response_xml(&page);
+    assert!(xml.contains("Name=\"department\""), "{xml}");
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    let values = |name: &str| -> Vec<String> {
+        doc.descendants()
+            .find(|n| n.tag_name().name() == "Attribute" && n.attribute("Name") == Some(name))
+            .map(|a| {
+                a.children()
+                    .filter(|c| c.is_element())
+                    .filter_map(|c| c.text().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(values("department"), vec!["eng", "ops"]);
+    assert_eq!(values("employeeNumber"), vec!["42"]);
+    assert_eq!(values("uid"), vec!["alice"]);
+}

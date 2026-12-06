@@ -62,10 +62,44 @@ const MIGRATIONS: &[&str] = &[
     // 10: single logout: where a service provider sends LogoutRequests and which certificates sign them
     "CREATE TABLE sp_slo (entity_id TEXT PRIMARY KEY REFERENCES service_providers(entity_id) ON DELETE CASCADE,
                           slo_url TEXT NOT NULL, certs TEXT NOT NULL);",
+    // 11: administrator-defined user attributes (released over SAML and LDAP)
+    "CREATE TABLE user_attrs (user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                              name TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (user_id, name, value));",
 ];
 
 mod admin_ops;
 pub use admin_ops::{AuditEntry, SessionInfo, UserCounts};
+
+/// Names the server itself uses; custom attributes may not shadow them.
+pub const RESERVED_ATTRS: &[&str] = &[
+    "uid",
+    "cn",
+    "sn",
+    "mail",
+    "displayName",
+    "memberOf",
+    "member",
+    "objectClass",
+    "entryUUID",
+    "groups",
+    "userPassword",
+    "ou",
+    "dc",
+    "o",
+];
+
+/// user id -> [(attribute name, values)]
+pub type UserAttrs = std::collections::HashMap<String, Vec<(String, Vec<String>)>>;
+
+pub fn valid_attr_name(n: &str) -> bool {
+    let b = n.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && b[0].is_ascii_alphabetic()
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+        && !RESERVED_ATTRS.iter().any(|r| r.eq_ignore_ascii_case(n))
+}
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -549,6 +583,89 @@ impl Db {
             .map_err(e)?;
         }
         Ok(())
+    }
+
+    /// Replaces all values of one custom attribute. False if no such user.
+    pub fn set_user_attr(&self, username: &str, name: &str, values: &[String]) -> Res<bool> {
+        if !valid_attr_name(name) {
+            return Err(format!(
+                "attribute names are 1-64 characters (letters, digits . _ -, starting with a letter) and must not be one of: {}",
+                RESERVED_ATTRS.join(", ")
+            ));
+        }
+        if values.is_empty()
+            || values.len() > 50
+            || values
+                .iter()
+                .any(|v| v.is_empty() || v.len() > 512 || v.chars().any(|c| c.is_control()))
+        {
+            return Err("1-50 values, each 1-512 characters without control characters".into());
+        }
+        let c = self.c();
+        let id: Option<String> = c
+            .query_row(
+                "SELECT id FROM users WHERE username = ?1",
+                [username],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(e)?;
+        let Some(id) = id else { return Ok(false) };
+        c.execute(
+            "DELETE FROM user_attrs WHERE user_id = ?1 AND name = ?2",
+            params![id, name],
+        )
+        .map_err(e)?;
+        for v in values {
+            c.execute(
+                "INSERT OR IGNORE INTO user_attrs (user_id, name, value) VALUES (?1, ?2, ?3)",
+                params![id, name, v],
+            )
+            .map_err(e)?;
+        }
+        Ok(true)
+    }
+
+    pub fn unset_user_attr(&self, username: &str, name: &str) -> Res<bool> {
+        let n = self
+            .c()
+            .execute(
+                "DELETE FROM user_attrs WHERE name = ?2 AND user_id = (SELECT id FROM users WHERE username = ?1)",
+                params![username, name],
+            )
+            .map_err(e)?;
+        Ok(n > 0)
+    }
+
+    /// Custom attributes of every user: user id -> [(name, values)], names and values sorted.
+    pub fn all_user_attrs(&self) -> Res<UserAttrs> {
+        let c = self.c();
+        let mut st = c
+            .prepare("SELECT user_id, name, value FROM user_attrs ORDER BY user_id, name, value")
+            .map_err(e)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(e)?;
+        let mut out = UserAttrs::default();
+        for row in rows {
+            let (uid, name, value) = row.map_err(e)?;
+            let list = out.entry(uid).or_default();
+            match list.last_mut() {
+                Some((n, vals)) if *n == name => vals.push(value),
+                _ => list.push((name, vec![value])),
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn user_attrs(&self, user_id: &str) -> Res<Vec<(String, Vec<String>)>> {
+        Ok(self.all_user_attrs()?.remove(user_id).unwrap_or_default())
     }
 
     pub fn list_users(&self) -> Res<Vec<User>> {

@@ -133,6 +133,10 @@ the admin UI shows the newest 100,000.
 
 `tebekey user import users.json` reads the same shape. Per user, give either `password` (hashed on import) or `password_hash` (an argon2 hash; bcrypt and other schemes cannot be verified here, so set `password` or have users reset). Missing groups are created, existing user names are skipped, and a malformed entry stops the import before anything is written.
 
+## Custom user attributes
+
+`tebekey user attr set alice department eng ops` stores a multi-valued attribute for a user (`unset` removes it, `list` shows them). Every custom attribute is released to every service provider as a SAML attribute of the same name, and appears on the user's LDAP entry (searchable, e.g. `(department=eng)`). Names are letters, digits, `.`, `_`, `-`, starting with a letter; names the server already uses (`uid`, `cn`, `sn`, `mail`, `displayName`, `memberOf`, `groups`, ...) are refused. They are included in `user export` / `user import` under `"attributes"`. There is no per-service-provider release filter yet, so keep personal data out of them. OpenID Connect tokens do not carry them.
+
 ## Backup and restore
 
 ```sh

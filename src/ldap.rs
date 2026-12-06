@@ -247,7 +247,7 @@ impl Directory {
         }
     }
 
-    fn user_entry(&self, u: &User, groups: &[String]) -> Entry {
+    fn user_entry(&self, u: &User, groups: &[String], custom: &[(String, Vec<String>)]) -> Entry {
         let display = u.name.clone().unwrap_or_else(|| u.username.clone());
         let sn = display
             .split_whitespace()
@@ -277,6 +277,7 @@ impl Directory {
                 groups.iter().map(|g| self.group_dn(g)).collect(),
             ));
         }
+        attrs.extend(custom.iter().cloned());
         Entry {
             dn: self.user_dn(&u.username),
             attrs,
@@ -297,13 +298,15 @@ impl Directory {
                 .map(|(g, _)| g.clone())
                 .collect()
         };
+        let custom = provider.db.all_user_attrs().unwrap_or_default();
+        let custom_of = |uid: &str| custom.get(uid).cloned().unwrap_or_default();
         let mut out = Vec::new();
         if is_reader {
             out.push(self.suffix_entry());
             out.push(self.ou_entry("users"));
             out.push(self.ou_entry("groups"));
             for u in users.iter().filter(|u| !u.disabled) {
-                out.push(self.user_entry(u, &memberships(&u.id)));
+                out.push(self.user_entry(u, &memberships(&u.id), &custom_of(&u.id)));
             }
             for (g, members) in &groups {
                 let dns: Vec<String> = members
@@ -328,7 +331,7 @@ impl Directory {
                 });
             }
         } else {
-            out.push(self.user_entry(v, &memberships(&v.id)));
+            out.push(self.user_entry(v, &memberships(&v.id), &custom_of(&v.id)));
         }
         (out, is_reader)
     }

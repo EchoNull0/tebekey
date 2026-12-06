@@ -570,6 +570,10 @@ impl Provider {
         if !groups.is_empty() {
             attrs.push(("groups", groups));
         }
+        let custom = self.db.user_attrs(&user.id).unwrap_or_default();
+        for (name, values) in &custom {
+            attrs.push((name.as_str(), values.clone()));
+        }
         let assertion_id = format!("_{}", &random_token()[..32]);
         let sign_assertion = sp.sign != "response";
         let sign_response = sp.sign == "response" || sp.sign == "both";
