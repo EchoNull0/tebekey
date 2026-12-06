@@ -85,6 +85,21 @@ jobs:
           sudo apt-get install -y -qq apache2 libapache2-mod-auth-mellon openssl > /dev/null
           python -m pip install -q requests
           python tools/saml-mellon-test.py target/release/tebekey "$RUNNER_TEMP/saml-mellon"
+  saml-shibboleth:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --locked
+      - name: Shibboleth SP (shibd + mod_shib) as a service provider
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y -qq apache2 libapache2-mod-shib shibboleth-sp-utils openssl > /dev/null
+          python -m pip install -q requests
+          python tools/saml-shibboleth-test.py target/release/tebekey "$RUNNER_TEMP/saml-shib"
   oidc-product:
     runs-on: ubuntu-latest
     steps:
