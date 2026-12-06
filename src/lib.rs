@@ -1,3 +1,4 @@
+pub mod ber;
 pub mod jwt;
 pub mod util;
 pub mod store;
@@ -5,6 +6,6 @@ pub mod auth;
 pub mod oidc;
 pub mod server;
 #[cfg(feature = "ldap")]
-pub mod ber;
-#[cfg(feature = "ldap")]
 pub mod ldap;
+#[cfg(feature = "saml")]
+pub mod saml;

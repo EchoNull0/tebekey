@@ -43,3 +43,28 @@ fn failed_migration_leaves_file_unchanged() {
     let cols: i64 = c.query_row("SELECT COUNT(*) FROM pragma_table_info('users') WHERE name = 'disabled'", [], |r| r.get(0)).unwrap();
     assert_eq!(cols, 0);
 }
+
+#[test]
+fn schema_v2_data_opens_and_gets_saml_tables() {
+    let path = old_file("v2", include_str!("fixtures/v2.sql"));
+    let db = Db::open(&path).unwrap();
+    assert_eq!(db.groups_of("u1").unwrap(), vec!["staff"]);
+    assert!(db.session("sess-hash", 5000).unwrap().is_some());
+    let sp = wicket::store::ServiceProvider { entity_id: "https://sp.test/m".into(), name: "SP".into(), acs_urls: vec!["https://sp.test/acs".into()], name_id: "persistent".into(), sign: "assertion".into() };
+    db.create_sp(&sp, 0).unwrap();
+    assert_eq!(db.sp("https://sp.test/m").unwrap().unwrap().acs_urls, vec!["https://sp.test/acs"]);
+    // the refresh token written by the old version is still honoured
+    match db.use_refresh("rt-hash", 5000, &|_| true).unwrap() {
+        wicket::store::RefreshLookup::Ok(t) => assert_eq!(t.user_id, "u1"),
+        _ => panic!("old refresh token must still work"),
+    }
+}
+
+#[test]
+fn schema_v1_data_reaches_the_latest_version() {
+    let path = old_file("v1-latest", include_str!("fixtures/v1.sql"));
+    drop(Db::open(&path).unwrap());
+    let c = Connection::open(&path).unwrap();
+    let v: i64 = c.query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(v, 3);
+}

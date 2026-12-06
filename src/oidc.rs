@@ -37,7 +37,7 @@ pub struct Response {
 }
 
 impl Response {
-    fn new(status: u16, content_type: &str, body: impl Into<Vec<u8>>) -> Response {
+    pub(crate) fn new(status: u16, content_type: &str, body: impl Into<Vec<u8>>) -> Response {
         Response {
             status,
             headers: vec![("content-type".into(), content_type.into()), ("cache-control".into(), "no-store".into())],
@@ -45,13 +45,13 @@ impl Response {
         }
     }
 
-    fn json(status: u16, v: &Value) -> Response {
+    pub(crate) fn json(status: u16, v: &Value) -> Response {
         let mut r = Response::new(status, "application/json", v.to_string());
         r.headers.push(("pragma".into(), "no-cache".into()));
         r
     }
 
-    fn html(status: u16, body: String) -> Response {
+    pub(crate) fn html(status: u16, body: String) -> Response {
         let mut r = Response::new(status, "text/html; charset=utf-8", body);
         r.headers.push(("x-frame-options".into(), "DENY".into()));
         r.headers.push((
@@ -62,7 +62,7 @@ impl Response {
         r
     }
 
-    fn redirect(status: u16, location: &str) -> Response {
+    pub(crate) fn redirect(status: u16, location: &str) -> Response {
         let mut r = Response::new(status, "text/plain", "");
         r.headers.push(("location".into(), location.into()));
         r
@@ -70,7 +70,7 @@ impl Response {
 
     /// Adds a header; for single-valued headers other than set-cookie the
     /// new value replaces any existing one.
-    fn with_header(mut self, k: &str, v: String) -> Response {
+    pub(crate) fn with_header(mut self, k: &str, v: String) -> Response {
         if k != "set-cookie" {
             self.headers.retain(|(n, _)| n != k);
         }
@@ -157,6 +157,10 @@ impl Provider {
             ("GET" | "POST", "/authorize") => self.authorize(req),
             ("POST", "/token") => self.token(req),
             ("GET" | "POST", "/logout") => self.logout(req),
+            #[cfg(feature = "saml")]
+            ("GET", "/saml/metadata") => self.saml_metadata(),
+            #[cfg(feature = "saml")]
+            ("GET" | "POST", "/saml/sso") => self.saml_sso(req),
             ("GET" | "POST", "/userinfo") => self.userinfo(req),
             _ => Response::new(404, "text/plain", "not found"),
         }
@@ -348,12 +352,12 @@ impl Provider {
         }
     }
 
-    fn current_session(&self, req: &Request, now: i64) -> Option<crate::store::Session> {
+    pub(crate) fn current_session(&self, req: &Request, now: i64) -> Option<crate::store::Session> {
         let tok = cookie_value(req.cookie.as_deref(), "wk_session")?;
         self.db.session(&token_hash(&tok), now).ok().flatten()
     }
 
-    fn cookie(&self, name: &str, value: &str, max_age: i64) -> String {
+    pub(crate) fn cookie(&self, name: &str, value: &str, max_age: i64) -> String {
         let secure = if self.secure() { "; Secure" } else { "" };
         format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}")
     }
@@ -660,14 +664,14 @@ fn append_query(uri: &str, q: &str) -> String {
     format!("{uri}{}{q}", if uri.contains('?') { '&' } else { '?' })
 }
 
-fn cookie_value(header: Option<&str>, name: &str) -> Option<String> {
+pub(crate) fn cookie_value(header: Option<&str>, name: &str) -> Option<String> {
     header?.split(';').find_map(|p| {
         let (k, v) = p.trim().split_once('=')?;
         (k == name).then(|| v.to_string())
     })
 }
 
-fn page(title: &str, inner: &str) -> String {
+pub(crate) fn page(title: &str, inner: &str) -> String {
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>{t}</title><style>body{{font-family:system-ui,sans-serif;max-width:22rem;margin:4rem auto;padding:0 1rem}}\
@@ -677,21 +681,27 @@ fn page(title: &str, inner: &str) -> String {
     )
 }
 
-fn error_page(msg: &str) -> Response {
+pub(crate) fn error_page(msg: &str) -> Response {
     Response::html(400, page("Error", &format!("<h1>Error</h1><p>{}</p>", html_escape(msg))))
 }
 
 fn login_page(query: &str, client: &Client, csrf: &str, error: Option<&str>) -> Response {
+    login_form(&format!("/authorize?{query}"), &[], &client.name, csrf, error)
+}
+
+/// Login form posting to `action`, carrying `hidden` fields along.
+pub(crate) fn login_form(action: &str, hidden: &[(&str, &str)], app_name: &str, csrf: &str, error: Option<&str>) -> Response {
     let err = error.map(|m| format!("<p class=\"err\">{}</p>", html_escape(m))).unwrap_or_default();
+    let hid: String = hidden.iter().map(|(k, v)| format!("<input type=\"hidden\" name=\"{}\" value=\"{}\">", html_escape(k), html_escape(v))).collect();
     let body = format!(
         "<h1>Sign in</h1><p>to continue to {name}</p>{err}\
-         <form method=\"post\" action=\"/authorize?{q}\">\
-         <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
+         <form method=\"post\" action=\"{action}\">\
+         <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">{hid}\
          <input name=\"username\" placeholder=\"Username\" autocomplete=\"username\" autofocus required>\
          <input name=\"password\" type=\"password\" placeholder=\"Password\" autocomplete=\"current-password\" required>\
          <button type=\"submit\">Sign in</button></form>",
-        name = html_escape(&client.name),
-        q = html_escape(query),
+        name = html_escape(app_name),
+        action = html_escape(action),
         csrf = html_escape(csrf),
     );
     Response::html(200, page("Sign in", &body))

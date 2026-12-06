@@ -37,6 +37,18 @@ impl SigningKeyPair {
         })
     }
 
+    /// RSASSA-PKCS1-v1_5 with SHA-256 over arbitrary bytes (XML signatures, certificates).
+    pub fn sign_bytes(&self, data: &[u8]) -> Vec<u8> {
+        let signer = SigningKey::<Sha256>::new(self.key.clone());
+        signer.sign_with_rng(&mut rsa::rand_core::UnwrapErr(getrandom::SysRng), data).to_bytes().to_vec()
+    }
+
+    /// DER SubjectPublicKeyInfo.
+    pub fn public_key_der(&self) -> Vec<u8> {
+        use rsa::pkcs8::EncodePublicKey;
+        self.key.to_public_key().to_public_key_der().expect("encode public key").as_bytes().to_vec()
+    }
+
     pub fn sign(&self, claims: &Value) -> String {
         let header = json!({"alg": "RS256", "typ": "JWT", "kid": self.kid});
         let input = format!("{}.{}", b64(header.to_string().as_bytes()), b64(claims.to_string().as_bytes()));

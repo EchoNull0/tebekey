@@ -31,6 +31,10 @@ const MIGRATIONS: &[&str] = &[
      CREATE INDEX refresh_user ON refresh_tokens (user_id);
      CREATE INDEX sessions_user ON sessions (user_id);
      CREATE INDEX access_user ON access_tokens (user_id);",
+    // 3
+    "CREATE TABLE saml_signing (id INTEGER PRIMARY KEY CHECK (id = 1), der BLOB NOT NULL, cert BLOB NOT NULL, created INTEGER NOT NULL);
+     CREATE TABLE service_providers (entity_id TEXT PRIMARY KEY, name TEXT NOT NULL, acs_urls TEXT NOT NULL,
+                                     name_id TEXT NOT NULL, sign TEXT NOT NULL, created INTEGER NOT NULL);",
 ];
 
 pub struct Db {
@@ -63,6 +67,17 @@ pub enum RefreshLookup {
     /// The caller's check refused the token; nothing was changed.
     Rejected(RefreshToken),
     Ok(RefreshToken),
+}
+
+#[derive(Debug, Clone)]
+pub struct ServiceProvider {
+    pub entity_id: String,
+    pub name: String,
+    pub acs_urls: Vec<String>,
+    /// "persistent" | "email" | "username"
+    pub name_id: String,
+    /// "assertion" | "response" | "both"
+    pub sign: String,
 }
 
 #[derive(Debug, Clone)]
@@ -446,6 +461,55 @@ impl Db {
     pub fn revoke_refresh_family(&self, family: &str) -> Res<()> {
         self.c().execute("DELETE FROM refresh_tokens WHERE family = ?1", [family]).map_err(e)?;
         Ok(())
+    }
+
+    pub fn saml_key(&self) -> Res<Option<(Vec<u8>, Vec<u8>)>> {
+        self.c().query_row("SELECT der, cert FROM saml_signing WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(e)
+    }
+
+    /// Stores the key unless one is already there; returns whichever is stored.
+    pub fn set_saml_key(&self, der: &[u8], cert: &[u8], now: i64) -> Res<(Vec<u8>, Vec<u8>)> {
+        let c = self.c();
+        c.execute("INSERT OR IGNORE INTO saml_signing (id, der, cert, created) VALUES (1, ?1, ?2, ?3)", params![der, cert, now]).map_err(e)?;
+        c.query_row("SELECT der, cert FROM saml_signing WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)
+    }
+
+    pub fn create_sp(&self, sp: &ServiceProvider, now: i64) -> Res<()> {
+        let urls = serde_json::to_string(&sp.acs_urls).map_err(|x| x.to_string())?;
+        self.c()
+            .execute(
+                "INSERT INTO service_providers (entity_id, name, acs_urls, name_id, sign, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![sp.entity_id, sp.name, urls, sp.name_id, sp.sign, now],
+            )
+            .map_err(|er| format!("cannot create service provider: {er}"))?;
+        Ok(())
+    }
+
+    pub fn sp(&self, entity_id: &str) -> Res<Option<ServiceProvider>> {
+        let row = self
+            .c()
+            .query_row("SELECT entity_id, name, acs_urls, name_id, sign FROM service_providers WHERE entity_id = ?1", [entity_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))
+            })
+            .optional()
+            .map_err(e)?;
+        match row {
+            None => Ok(None),
+            Some((entity_id, name, urls, name_id, sign)) => Ok(Some(ServiceProvider {
+                entity_id,
+                name,
+                acs_urls: serde_json::from_str(&urls).map_err(|x| x.to_string())?,
+                name_id,
+                sign,
+            })),
+        }
+    }
+
+    pub fn list_sps(&self) -> Res<Vec<String>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT entity_id FROM service_providers ORDER BY entity_id").map_err(e)?;
+        let rows = st.query_map([], |r| r.get(0)).map_err(e)?;
+        rows.collect::<Result<_, _>>().map_err(e)
     }
 
     pub fn delete_session(&self, hash: &str) -> Res<()> {

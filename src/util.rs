@@ -12,6 +12,40 @@ pub fn now() -> i64 {
         .unwrap_or(0)
 }
 
+/// `2026-12-06T12:00:00Z` (SAML time format), no external date crate.
+pub fn iso8601(secs: i64) -> String {
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    // civil-from-days (Howard Hinnant)
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+/// Redirect / ACS URIs: absolute, no fragment, https unless loopback.
+pub fn valid_redirect(u: &str) -> bool {
+    let Some((scheme, rest)) = u.split_once("://") else { return false };
+    if u.contains('#') || rest.is_empty() || rest.starts_with('/') || u.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    match scheme {
+        "https" => true,
+        "http" => {
+            let host = rest.split(['/', '?', ':']).next().unwrap_or("");
+            host == "localhost" || host == "127.0.0.1" || rest.starts_with("[::1]")
+        }
+        s => s.contains('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')),
+    }
+}
+
 pub fn random_bytes<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];
     getrandom::fill(&mut b).expect("system randomness unavailable");
@@ -130,6 +164,24 @@ mod tests {
         let f = parse_form("a=1&b=x%20y&a=2&c").unwrap();
         assert_eq!(f.len(), 4);
         assert_eq!(f[1].1, "x y");
+    }
+
+    #[test]
+    fn iso_times() {
+        assert_eq!(iso8601(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso8601(951782400), "2000-02-29T00:00:00Z");
+        assert_eq!(iso8601(1796539064), "2026-12-06T06:37:44Z");
+        assert_eq!(iso8601(4102444799), "2099-12-31T23:59:59Z");
+    }
+
+    #[test]
+    fn redirect_validation() {
+        assert!(valid_redirect("https://a.test/cb"));
+        assert!(valid_redirect("http://127.0.0.1:9/cb"));
+        assert!(!valid_redirect("http://a.test/cb"));
+        assert!(!valid_redirect("https://a.test/cb#frag"));
+        assert!(!valid_redirect("/relative"));
+        assert!(valid_redirect("com.example.app://cb"));
     }
 
     #[test]

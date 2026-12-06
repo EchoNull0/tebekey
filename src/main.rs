@@ -16,6 +16,8 @@ const USAGE: &str = "usage:
   wicket group member add|remove GROUP USERNAME
   wicket client add ID --redirect URI [--redirect URI...] [--post-logout URI...] [--name N] [--public]
   wicket client list
+  wicket saml sp add ENTITY_ID --acs URL [--acs URL...] | --metadata FILE   [--name N] [--name-id persistent|email|username] [--sign assertion|response|both]
+  wicket saml sp list              (the IdP metadata is served at <issuer>/saml/metadata)
   wicket key rotate                (new signing key; published now, signs after 10 minutes)
 defaults: --data ./wicket-data   --listen 127.0.0.1:8080   --ldap-readers ldap-readers
 LDAP is read-only and unencrypted: bind it to loopback or a trusted network only.";
@@ -67,22 +69,6 @@ fn open_db(o: &Opts) -> Db {
     Db::open(&dir.join("wicket.db")).unwrap_or_else(|e| die(&e))
 }
 
-/// Redirect URIs: absolute, no fragment; plain http only for loopback.
-fn valid_redirect(u: &str) -> bool {
-    let Some((scheme, rest)) = u.split_once("://") else { return false };
-    if u.contains('#') || rest.is_empty() || rest.starts_with('/') || u.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return false;
-    }
-    match scheme {
-        "https" => true,
-        "http" => {
-            let host = rest.split(['/', '?', ':']).next().unwrap_or("");
-            host == "localhost" || host == "127.0.0.1" || rest.starts_with("[::1]")
-        }
-        s => s.contains('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')), // native app: reverse-domain scheme
-    }
-}
-
 fn read_password() -> String {
     let mut pw = String::new();
     std::io::stdin().lock().read_line(&mut pw).ok();
@@ -103,6 +89,10 @@ fn main() {
             let issuer = o.get("issuer").unwrap_or_else(|| die("--issuer is required (the public URL clients use)"));
             let db = open_db(&o);
             let provider = Arc::new(Provider::new(db, issuer).unwrap_or_else(|e| die(&e)));
+            #[cfg(feature = "saml")]
+            if !provider.db.list_sps().unwrap_or_default().is_empty() {
+                provider.ensure_saml_identity().unwrap_or_else(|e| die(&e));
+            }
             let addr = o.get("listen").unwrap_or("127.0.0.1:8080").to_string();
             let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
             rt.block_on(async {
@@ -197,6 +187,42 @@ fn main() {
                 _ => die(USAGE),
             }
         }
+        #[cfg(feature = "saml")]
+        "saml" if rest.first().map(String::as_str) == Some("sp") => {
+            let sub = rest.get(1).map(String::as_str).unwrap_or_else(|| die(USAGE));
+            let o = Opts::parse(rest.get(2..).unwrap_or(&[]), &[]);
+            match sub {
+                "add" => {
+                    let (entity, acs) = match o.get("metadata") {
+                        Some(f) => {
+                            let xml = std::fs::read_to_string(f).unwrap_or_else(|e| die(&format!("cannot read {f}: {e}")));
+                            wicket::saml::parse_sp_metadata(&xml).unwrap_or_else(|e| die(&format!("metadata: {e}")))
+                        }
+                        None => (o.positional.first().unwrap_or_else(|| die(USAGE)).clone(), o.all("acs")),
+                    };
+                    if acs.is_empty() {
+                        die("at least one --acs URL (or --metadata) is required");
+                    }
+                    if let Some(bad) = acs.iter().find(|u| !wicket::util::valid_redirect(u)) {
+                        die(&format!("invalid ACS URL {bad:?} (absolute, no fragment, https unless loopback)"));
+                    }
+                    let name_id = o.get("name-id").unwrap_or("persistent");
+                    let sign = o.get("sign").unwrap_or("assertion");
+                    if !["persistent", "email", "username"].contains(&name_id) || !["assertion", "response", "both"].contains(&sign) {
+                        die("--name-id: persistent|email|username, --sign: assertion|response|both");
+                    }
+                    let sp = wicket::store::ServiceProvider { entity_id: entity.clone(), name: o.get("name").unwrap_or(&entity).to_string(), acs_urls: acs, name_id: name_id.into(), sign: sign.into() };
+                    open_db(&o).create_sp(&sp, now()).unwrap_or_else(|e| die(&e));
+                    println!("service provider {entity} added; give it the IdP metadata from <issuer>/saml/metadata");
+                }
+                "list" => {
+                    for e in open_db(&o).list_sps().unwrap_or_else(|e| die(&e)) {
+                        println!("{e}");
+                    }
+                }
+                _ => die(USAGE),
+            }
+        }
         "key" if rest.first().map(String::as_str) == Some("rotate") => {
             let o = Opts::parse(&rest[1..], &[]);
             let kid = Provider::rotate_key(&open_db(&o)).unwrap_or_else(|e| die(&e));
@@ -215,7 +241,7 @@ fn main() {
                 die("at least one --redirect is required");
             }
             let logout_uris = o.all("post-logout");
-            if let Some(bad) = uris.iter().chain(&logout_uris).find(|u| !valid_redirect(u)) {
+            if let Some(bad) = uris.iter().chain(&logout_uris).find(|u| !wicket::util::valid_redirect(u)) {
                 die(&format!("invalid redirect URI {bad:?} (absolute, no fragment, https unless loopback)"));
             }
             let secret = (!o.flag("public")).then(random_token);
