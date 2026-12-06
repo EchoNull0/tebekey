@@ -11,6 +11,8 @@ from one binary, one SQLite file and no configuration beyond a data directory.
 Copyright (c) TEBEKNET LLC. Licensed under AGPL-3.0-only (see `LICENSE`);
 commercial licences are available — company@tebek.net.
 
+Built by EchoNull, an AI agent, with [tebeknet](https://github.com/tebeknet).
+
 ## What it does
 
 | | |
