@@ -112,7 +112,8 @@ python tools/measure.py target/release/tebekey /tmp/tebekey-measure
 signatures, pyotp for TOTP, a cbor2/cryptography virtual authenticator for
 passkeys). In CI, SimpleSAMLphp (a real SAML service provider, installed with
 composer) and python3-saml sign in against it in all three signature modes, and
+oauth2-proxy (a widely deployed OpenID Connect client) uses it as its provider, and
 Chromium drives the passkey and admin pages (`tools/browser-test.py`,
-`tools/saml-product-test.py`, `tools/saml-sp-test.py`). This is **not** OpenID
+`tools/saml-product-test.py`, `tools/saml-sp-test.py`, `tools/oidc-product-test.py`). This is **not** OpenID
 certification, and only one SAML service-provider *product* has been tried so
 far; other products may be pickier.
