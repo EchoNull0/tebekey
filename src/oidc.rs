@@ -4,16 +4,19 @@
 
 use crate::auth;
 use crate::jwt::SigningKeyPair;
-use crate::store::{AccessToken, AuthCode, Client, Db};
+use crate::store::{AccessToken, AuthCode, Client, Db, RefreshLookup, RefreshToken};
 use crate::util::*;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 use std::sync::atomic::{AtomicI64, Ordering};
 
 pub const CODE_TTL: i64 = 60;
 pub const ACCESS_TTL: i64 = 3600;
 pub const SESSION_TTL: i64 = 8 * 3600;
+pub const REFRESH_TTL: i64 = 30 * 24 * 3600;
+/// A new signing key is published in the JWKS this long before it signs.
+pub const KEY_PUBLISH_DELAY: i64 = 600;
 const LOGIN_WINDOW: i64 = 300;
 const LOGIN_MAX_FAILURES: u32 = 10;
 
@@ -83,7 +86,7 @@ impl Response {
 pub struct Provider {
     pub db: Db,
     pub issuer: String,
-    keys: Vec<SigningKeyPair>, // newest first; keys[0] signs
+    keys: RwLock<Vec<(i64, SigningKeyPair)>>, // newest first
     offset: AtomicI64,
     failures: Mutex<HashMap<String, (i64, u32)>>,
 }
@@ -94,17 +97,38 @@ impl Provider {
         if !(issuer.starts_with("https://") || issuer.starts_with("http://")) {
             return Err("issuer must be an http(s) URL".into());
         }
-        let mut stored = db.keys()?;
-        if stored.is_empty() {
-            let k = SigningKeyPair::generate(random_token()[..16].to_string());
-            db.insert_key(&k.kid, &k.to_der(), now())?;
-            stored = db.keys()?;
+        if db.keys()?.is_empty() {
+            Self::rotate_key(&db)?;
         }
-        let keys = stored
+        let p = Provider { db, issuer, keys: RwLock::new(vec![]), offset: AtomicI64::new(0), failures: Mutex::new(HashMap::new()) };
+        p.reload_keys()?;
+        Ok(p)
+    }
+
+    /// Adds a new signing key. It is published at once and starts signing
+    /// after KEY_PUBLISH_DELAY; old keys stay in the JWKS.
+    pub fn rotate_key(db: &Db) -> Result<String, String> {
+        let k = SigningKeyPair::generate(random_token()[..16].to_string());
+        db.insert_key(&k.kid, &k.to_der(), now())?;
+        Ok(k.kid)
+    }
+
+    pub fn reload_keys(&self) -> Result<(), String> {
+        let keys = self
+            .db
+            .keys()?
             .into_iter()
-            .map(|(kid, der, _)| SigningKeyPair::from_der(kid, &der))
+            .map(|(kid, der, created)| SigningKeyPair::from_der(kid, &der).map(|k| (created, k)))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Provider { db, issuer, keys, offset: AtomicI64::new(0), failures: Mutex::new(HashMap::new()) })
+        *self.keys.write().unwrap_or_else(|p| p.into_inner()) = keys;
+        Ok(())
+    }
+
+    fn sign(&self, claims: &Value) -> String {
+        let keys = self.keys.read().unwrap_or_else(|p| p.into_inner());
+        let now = self.now();
+        let k = keys.iter().find(|(created, _)| created + KEY_PUBLISH_DELAY <= now).or(keys.last()).expect("at least one key");
+        k.1.sign(claims)
     }
 
     pub fn now(&self) -> i64 {
@@ -126,6 +150,7 @@ impl Provider {
             ("GET", "/jwks.json") => self.jwks(),
             ("GET" | "POST", "/authorize") => self.authorize(req),
             ("POST", "/token") => self.token(req),
+            ("GET" | "POST", "/logout") => self.logout(req),
             ("GET" | "POST", "/userinfo") => self.userinfo(req),
             _ => Response::new(404, "text/plain", "not found"),
         }
@@ -143,14 +168,15 @@ impl Provider {
                 "jwks_uri": format!("{i}/jwks.json"),
                 "response_types_supported": ["code"],
                 "response_modes_supported": ["query"],
-                "grant_types_supported": ["authorization_code"],
+                "grant_types_supported": ["authorization_code", "refresh_token"],
+                "end_session_endpoint": format!("{i}/logout"),
                 "subject_types_supported": ["public"],
                 "id_token_signing_alg_values_supported": ["RS256"],
-                "scopes_supported": ["openid", "profile", "email"],
+                "scopes_supported": ["openid", "profile", "email", "groups", "offline_access"],
                 "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
                 "code_challenge_methods_supported": ["S256"],
                 "claims_supported": ["sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "at_hash",
-                                     "name", "preferred_username", "email"],
+                                     "name", "preferred_username", "email", "groups"],
                 "authorization_response_iss_parameter_supported": true,
             }),
         )
@@ -158,7 +184,7 @@ impl Provider {
     }
 
     fn jwks(&self) -> Response {
-        let keys: Vec<Value> = self.keys.iter().map(|k| k.jwk()).collect();
+        let keys: Vec<Value> = self.keys.read().unwrap_or_else(|p| p.into_inner()).iter().map(|(_, k)| k.jwk()).collect();
         Response::json(200, &json!({ "keys": keys })).with_header("cache-control", "public, max-age=300".into())
     }
 
@@ -284,7 +310,7 @@ impl Provider {
         }
         let user = self.db.user_by_name(username).ok().flatten();
         let ok = auth::verify_password(field("password"), user.as_ref().map(|u| u.password_hash.as_str()));
-        let (true, Some(user)) = (ok, user) else {
+        let (true, Some(user)) = (ok, user.filter(|u| !u.disabled)) else {
             self.record_failure(username, now);
             return retry("Wrong username or password.");
         };
@@ -363,9 +389,14 @@ impl Provider {
             Ok(c) => c,
             Err(r) => return r,
         };
-        if map.get("grant_type") != Some(&"authorization_code") {
-            return token_error(400, "unsupported_grant_type", "only authorization_code is supported");
+        match map.get("grant_type").copied() {
+            Some("authorization_code") => self.grant_code(&client, &map),
+            Some("refresh_token") => self.grant_refresh(&client, &map),
+            _ => token_error(400, "unsupported_grant_type", "supported: authorization_code, refresh_token"),
         }
+    }
+
+    fn grant_code(&self, client: &Client, map: &HashMap<&str, &str>) -> Response {
         let Some(code) = map.get("code") else { return token_error(400, "invalid_request", "code is missing") };
         let now = self.now();
         let ac = match self.db.take_code(&token_hash(code)) {
@@ -390,31 +421,74 @@ impl Provider {
         } else if map.contains_key("code_verifier") {
             return token_error(400, "invalid_grant", "code_verifier sent but the request had no code_challenge");
         }
-        let Ok(Some(user)) = self.db.user_by_id(&ac.user_id) else {
-            return token_error(400, "invalid_grant", "user no longer exists");
-        };
+        let family = ac.scope.split(' ').any(|s| s == "offline_access").then(random_token);
+        self.issue_tokens(client, &ac.user_id, &ac.scope, ac.auth_time, ac.nonce.as_deref(), family)
+    }
 
+    fn grant_refresh(&self, client: &Client, map: &HashMap<&str, &str>) -> Response {
+        let Some(rt) = map.get("refresh_token") else { return token_error(400, "invalid_request", "refresh_token is missing") };
+        let invalid = || token_error(400, "invalid_grant", "invalid or expired refresh token");
+        // The scope may be narrowed, never widened. A request that is
+        // refused here leaves the token usable.
+        let requested = map.get("scope").map(|s| s.to_string());
+        let scope_ok = |t: &RefreshToken| match &requested {
+            Some(req) => {
+                let have: Vec<&str> = t.scope.split(' ').collect();
+                req.split(' ').filter(|s| !s.is_empty()).all(|s| have.contains(&s))
+            }
+            None => true,
+        };
+        let cid = client.client_id.clone();
+        let t: RefreshToken = match self.db.use_refresh(&token_hash(rt), self.now(), &|t| t.client_id == cid && scope_ok(t)) {
+            Ok(RefreshLookup::Ok(t)) => t,
+            Ok(RefreshLookup::Rejected(t)) if t.client_id != client.client_id => {
+                let _ = self.db.revoke_refresh_family(&t.family);
+                return invalid();
+            }
+            Ok(RefreshLookup::Rejected(_)) => return token_error(400, "invalid_scope", "scope exceeds the original grant"),
+            Ok(RefreshLookup::NotFound) => return invalid(),
+            Ok(RefreshLookup::Reused) => return token_error(400, "invalid_grant", "refresh token was already used; the session is revoked"),
+            Err(_) => return token_error(500, "server_error", "storage error"),
+        };
+        let scope = requested.unwrap_or_else(|| t.scope.clone());
+        self.issue_tokens(client, &t.user_id, &scope, t.auth_time, None, Some(t.family))
+    }
+
+    fn issue_tokens(&self, client: &Client, user_id: &str, scope: &str, auth_time: i64, nonce: Option<&str>, refresh_family: Option<String>) -> Response {
+        let now = self.now();
+        let user = match self.db.user_by_id(user_id) {
+            Ok(Some(u)) if !u.disabled => u,
+            _ => return token_error(400, "invalid_grant", "the user is not available"),
+        };
         let access = random_token();
-        let at = AccessToken { client_id: client.client_id.clone(), user_id: user.id.clone(), scope: ac.scope.clone() };
+        let at = AccessToken { client_id: client.client_id.clone(), user_id: user.id.clone(), scope: scope.to_string() };
         if self.db.insert_access_token(&token_hash(&access), &at, now + ACCESS_TTL).is_err() {
             return token_error(500, "server_error", "storage error");
         }
         let at_hash = b64(&sha256(access.as_bytes())[..16]);
         let mut claims = json!({
             "iss": self.issuer, "sub": user.id, "aud": client.client_id,
-            "iat": now, "exp": now + ACCESS_TTL, "auth_time": ac.auth_time, "at_hash": at_hash,
+            "iat": now, "exp": now + ACCESS_TTL, "auth_time": auth_time, "at_hash": at_hash,
         });
-        if let Some(n) = &ac.nonce {
+        if let Some(n) = nonce {
             claims["nonce"] = json!(n);
         }
-        let id_token = self.keys[0].sign(&claims);
-        Response::json(
-            200,
-            &json!({
-                "access_token": access, "token_type": "Bearer", "expires_in": ACCESS_TTL,
-                "id_token": id_token, "scope": ac.scope,
-            }),
-        )
+        if scope.split(' ').any(|s| s == "groups") {
+            claims["groups"] = json!(self.db.groups_of(&user.id).unwrap_or_default());
+        }
+        let mut out = json!({
+            "access_token": access, "token_type": "Bearer", "expires_in": ACCESS_TTL,
+            "id_token": self.sign(&claims), "scope": scope,
+        });
+        if let Some(family) = refresh_family {
+            let rt = random_token();
+            let row = RefreshToken { family, client_id: client.client_id.clone(), user_id: user.id.clone(), scope: scope.to_string(), auth_time };
+            if self.db.insert_refresh(&token_hash(&rt), &row, now + REFRESH_TTL).is_err() {
+                return token_error(500, "server_error", "storage error");
+            }
+            out["refresh_token"] = json!(rt);
+        }
+        Response::json(200, &out)
     }
 
     fn authenticate_client(&self, req: &Request, map: &HashMap<&str, &str>) -> Result<Client, Response> {
@@ -476,7 +550,9 @@ impl Provider {
         let Ok(Some(at)) = self.db.access_token(&token_hash(token.trim()), self.now()) else {
             return unauthorized("unknown or expired token");
         };
-        let Ok(Some(user)) = self.db.user_by_id(&at.user_id) else { return unauthorized("user no longer exists") };
+        let Ok(Some(user)) = self.db.user_by_id(&at.user_id).map(|u| u.filter(|u| !u.disabled)) else {
+            return unauthorized("user no longer exists");
+        };
         let scopes: Vec<&str> = at.scope.split(' ').collect();
         let mut out = json!({ "sub": user.id });
         if scopes.contains(&"profile") {
@@ -490,7 +566,65 @@ impl Provider {
                 out["email"] = json!(m);
             }
         }
+        if scopes.contains(&"groups") {
+            out["groups"] = json!(self.db.groups_of(&user.id).unwrap_or_default());
+        }
         Response::json(200, &out)
+    }
+
+    // ---- /logout (RP-initiated logout, client_id form) ----
+
+    fn logout(&self, req: &Request) -> Response {
+        let Some(params) = parse_form(&req.query) else { return error_page("The request is malformed.") };
+        let get = |n: &str| params.iter().find(|(k, _)| k == n).map(|(_, v)| v.as_str());
+        let mut target: Option<String> = None;
+        if let Some(uri) = get("post_logout_redirect_uri") {
+            let ok = get("client_id")
+                .and_then(|id| self.db.client(id).ok().flatten())
+                .is_some_and(|c| c.post_logout_uris.iter().any(|u| u == uri));
+            if !ok {
+                return error_page("post_logout_redirect_uri is not registered for this client.");
+            }
+            target = Some(match get("state") {
+                Some(s) => append_query(uri, &format!("state={}", percent_encode(s))),
+                None => uri.to_string(),
+            });
+        }
+        let done = |extra_cookie: Option<String>| {
+            let r = match &target {
+                Some(t) => Response::redirect(303, t),
+                None => Response::html(200, page("Signed out", "<h1>Signed out</h1>")),
+            };
+            match extra_cookie {
+                Some(c) => r.with_header("set-cookie", c),
+                None => r,
+            }
+        };
+        let session_tok = cookie_value(req.cookie.as_deref(), "wk_session");
+        let session = self.current_session(req, self.now());
+        if session.is_none() {
+            return done(None);
+        }
+        if req.method == "GET" {
+            let csrf = random_token();
+            let body = format!(
+                "<h1>Sign out?</h1><form method=\"post\" action=\"/logout?{}\">\
+                 <input type=\"hidden\" name=\"csrf\" value=\"{}\"><button type=\"submit\">Sign out</button></form>",
+                html_escape(&req.query),
+                html_escape(&csrf)
+            );
+            return Response::html(200, page("Sign out", &body)).with_header("set-cookie", self.cookie("wk_csrf", &csrf, 600));
+        }
+        let Some(form) = parse_form(&req.body) else { return error_page("The form is malformed.") };
+        let field = form.iter().find(|(k, _)| k == "csrf").map(|(_, v)| v.as_str()).unwrap_or("");
+        let cookie_csrf = cookie_value(req.cookie.as_deref(), "wk_csrf").unwrap_or_default();
+        if cookie_csrf.is_empty() || !ct_eq(cookie_csrf.as_bytes(), field.as_bytes()) {
+            return error_page("The form expired. Go back and try again.");
+        }
+        if let Some(t) = session_tok {
+            let _ = self.db.delete_session(&token_hash(&t));
+        }
+        done(Some(self.cookie("wk_session", "", 0)))
     }
 }
 

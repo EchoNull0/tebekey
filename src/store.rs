@@ -17,6 +17,20 @@ const MIGRATIONS: &[&str] = &[
      CREATE TABLE sessions (hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, auth_time INTEGER NOT NULL, expires INTEGER NOT NULL);
      CREATE TABLE access_tokens (hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, user_id TEXT NOT NULL,
                                  scope TEXT NOT NULL, expires INTEGER NOT NULL);",
+    // 2
+    "ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE clients ADD COLUMN post_logout_uris TEXT NOT NULL DEFAULT '[]';
+     CREATE TABLE groups (name TEXT PRIMARY KEY, created INTEGER NOT NULL);
+     CREATE TABLE memberships (group_name TEXT NOT NULL REFERENCES groups(name) ON DELETE CASCADE,
+                               user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                               PRIMARY KEY (group_name, user_id));
+     CREATE TABLE refresh_tokens (hash TEXT PRIMARY KEY, family TEXT NOT NULL, client_id TEXT NOT NULL,
+                                  user_id TEXT NOT NULL, scope TEXT NOT NULL, auth_time INTEGER NOT NULL,
+                                  expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);
+     CREATE INDEX refresh_family ON refresh_tokens (family);
+     CREATE INDEX refresh_user ON refresh_tokens (user_id);
+     CREATE INDEX sessions_user ON sessions (user_id);
+     CREATE INDEX access_user ON access_tokens (user_id);",
 ];
 
 pub struct Db {
@@ -30,6 +44,25 @@ pub struct User {
     pub password_hash: String,
     pub email: Option<String>,
     pub name: Option<String>,
+    pub disabled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct RefreshToken {
+    pub family: String,
+    pub client_id: String,
+    pub user_id: String,
+    pub scope: String,
+    pub auth_time: i64,
+}
+
+pub enum RefreshLookup {
+    NotFound,
+    /// A token that was already used came back: the whole family is revoked.
+    Reused,
+    /// The caller's check refused the token; nothing was changed.
+    Rejected(RefreshToken),
+    Ok(RefreshToken),
 }
 
 #[derive(Debug, Clone)]
@@ -38,6 +71,7 @@ pub struct Client {
     pub secret_hash: Option<String>,
     pub name: String,
     pub redirect_uris: Vec<String>,
+    pub post_logout_uris: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -114,10 +148,11 @@ impl Db {
         Ok(())
     }
 
-    pub fn keys(&self) -> Res<Vec<(String, Vec<u8>, bool)>> {
+    /// (kid, der, created), newest first.
+    pub fn keys(&self) -> Res<Vec<(String, Vec<u8>, i64)>> {
         let c = self.c();
-        let mut st = c.prepare("SELECT kid, der, active FROM signing_keys ORDER BY created DESC, rowid DESC").map_err(e)?;
-        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0))).map_err(e)?;
+        let mut st = c.prepare("SELECT kid, der, created FROM signing_keys ORDER BY created DESC, rowid DESC").map_err(e)?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(e)?;
         rows.collect::<Result<_, _>>().map_err(e)
     }
 
@@ -132,19 +167,19 @@ impl Db {
     }
 
     fn user_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
-        Ok(User { id: r.get(0)?, username: r.get(1)?, password_hash: r.get(2)?, email: r.get(3)?, name: r.get(4)? })
+        Ok(User { id: r.get(0)?, username: r.get(1)?, password_hash: r.get(2)?, email: r.get(3)?, name: r.get(4)?, disabled: r.get::<_, i64>(5)? != 0 })
     }
 
     pub fn user_by_name(&self, username: &str) -> Res<Option<User>> {
         self.c()
-            .query_row("SELECT id, username, password_hash, email, name FROM users WHERE username = ?1", [username], Self::user_row)
+            .query_row("SELECT id, username, password_hash, email, name, disabled FROM users WHERE username = ?1", [username], Self::user_row)
             .optional()
             .map_err(e)
     }
 
     pub fn user_by_id(&self, id: &str) -> Res<Option<User>> {
         self.c()
-            .query_row("SELECT id, username, password_hash, email, name FROM users WHERE id = ?1", [id], Self::user_row)
+            .query_row("SELECT id, username, password_hash, email, name, disabled FROM users WHERE id = ?1", [id], Self::user_row)
             .optional()
             .map_err(e)
     }
@@ -153,8 +188,8 @@ impl Db {
         let uris = serde_json::to_string(&c.redirect_uris).map_err(|x| x.to_string())?;
         self.c()
             .execute(
-                "INSERT INTO clients (client_id, secret_hash, name, redirect_uris, created) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![c.client_id, c.secret_hash, c.name, uris, now],
+                "INSERT INTO clients (client_id, secret_hash, name, redirect_uris, post_logout_uris, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![c.client_id, c.secret_hash, c.name, uris, serde_json::to_string(&c.post_logout_uris).map_err(|x| x.to_string())?, now],
             )
             .map_err(|er| format!("cannot create client: {er}"))?;
         Ok(())
@@ -164,19 +199,20 @@ impl Db {
         let row = self
             .c()
             .query_row(
-                "SELECT client_id, secret_hash, name, redirect_uris FROM clients WHERE client_id = ?1",
+                "SELECT client_id, secret_hash, name, redirect_uris, post_logout_uris FROM clients WHERE client_id = ?1",
                 [client_id],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)),
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?)),
             )
             .optional()
             .map_err(e)?;
         match row {
             None => Ok(None),
-            Some((client_id, secret_hash, name, uris)) => Ok(Some(Client {
+            Some((client_id, secret_hash, name, uris, logout)) => Ok(Some(Client {
                 client_id,
                 secret_hash,
                 name,
                 redirect_uris: serde_json::from_str(&uris).map_err(|x| x.to_string())?,
+                post_logout_uris: serde_json::from_str(&logout).map_err(|x| x.to_string())?,
             })),
         }
     }
@@ -255,9 +291,151 @@ impl Db {
             .map_err(e)
     }
 
+
+    // ---- management ----
+
+    pub fn set_password(&self, username: &str, password_hash: &str) -> Res<bool> {
+        let c = self.c();
+        let n = c.execute("UPDATE users SET password_hash = ?1 WHERE username = ?2", params![password_hash, username]).map_err(e)?;
+        if n > 0 {
+            Self::revoke_user_inner(&c, username)?;
+        }
+        Ok(n > 0)
+    }
+
+    pub fn set_disabled(&self, username: &str, disabled: bool) -> Res<bool> {
+        let c = self.c();
+        let n = c.execute("UPDATE users SET disabled = ?1 WHERE username = ?2", params![disabled as i64, username]).map_err(e)?;
+        if n > 0 && disabled {
+            Self::revoke_user_inner(&c, username)?;
+        }
+        Ok(n > 0)
+    }
+
+    /// Ends every session and token of a user.
+    fn revoke_user_inner(c: &Connection, username: &str) -> Res<()> {
+        for t in ["sessions", "access_tokens", "refresh_tokens"] {
+            c.execute(&format!("DELETE FROM {t} WHERE user_id = (SELECT id FROM users WHERE username = ?1)"), [username]).map_err(e)?;
+        }
+        Ok(())
+    }
+
+    pub fn list_users(&self) -> Res<Vec<User>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT id, username, password_hash, email, name, disabled FROM users ORDER BY username").map_err(e)?;
+        let rows = st.query_map([], Self::user_row).map_err(e)?;
+        rows.collect::<Result<_, _>>().map_err(e)
+    }
+
+    pub fn list_clients(&self) -> Res<Vec<String>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT client_id FROM clients ORDER BY client_id").map_err(e)?;
+        let rows = st.query_map([], |r| r.get(0)).map_err(e)?;
+        rows.collect::<Result<_, _>>().map_err(e)
+    }
+
+    pub fn create_group(&self, name: &str, now: i64) -> Res<()> {
+        self.c().execute("INSERT INTO groups (name, created) VALUES (?1, ?2)", params![name, now]).map_err(|er| format!("cannot create group: {er}"))?;
+        Ok(())
+    }
+
+    pub fn add_member(&self, group: &str, username: &str) -> Res<()> {
+        let n = self
+            .c()
+            .execute(
+                "INSERT OR IGNORE INTO memberships (group_name, user_id) SELECT ?1, id FROM users WHERE username = ?2 AND EXISTS (SELECT 1 FROM groups WHERE name = ?1)",
+                params![group, username],
+            )
+            .map_err(e)?;
+        let c = self.c();
+        let exists: bool = c
+            .query_row("SELECT EXISTS (SELECT 1 FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.group_name = ?1 AND u.username = ?2)", params![group, username], |r| r.get(0))
+            .map_err(e)?;
+        if n == 0 && !exists {
+            return Err("unknown group or user".into());
+        }
+        Ok(())
+    }
+
+    pub fn remove_member(&self, group: &str, username: &str) -> Res<bool> {
+        let n = self
+            .c()
+            .execute("DELETE FROM memberships WHERE group_name = ?1 AND user_id = (SELECT id FROM users WHERE username = ?2)", params![group, username])
+            .map_err(e)?;
+        Ok(n > 0)
+    }
+
+    pub fn groups_of(&self, user_id: &str) -> Res<Vec<String>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT group_name FROM memberships WHERE user_id = ?1 ORDER BY group_name").map_err(e)?;
+        let rows = st.query_map([user_id], |r| r.get(0)).map_err(e)?;
+        rows.collect::<Result<_, _>>().map_err(e)
+    }
+
+    // ---- refresh tokens ----
+
+    pub fn insert_refresh(&self, hash: &str, t: &RefreshToken, expires: i64) -> Res<()> {
+        self.c()
+            .execute(
+                "INSERT INTO refresh_tokens (hash, family, client_id, user_id, scope, auth_time, expires) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![hash, t.family, t.client_id, t.user_id, t.scope, t.auth_time, expires],
+            )
+            .map_err(e)?;
+        Ok(())
+    }
+
+    /// Marks the token used (rotation). A second presentation of the same
+    /// token revokes the whole family: it means the token leaked.
+    pub fn use_refresh(&self, hash: &str, now: i64, check: &dyn Fn(&RefreshToken) -> bool) -> Res<RefreshLookup> {
+        let mut c = self.c();
+        let tx = c.transaction().map_err(e)?;
+        let row = tx
+            .query_row(
+                "SELECT family, client_id, user_id, scope, auth_time, expires, used FROM refresh_tokens WHERE hash = ?1",
+                [hash],
+                |r| Ok((RefreshToken { family: r.get(0)?, client_id: r.get(1)?, user_id: r.get(2)?, scope: r.get(3)?, auth_time: r.get(4)? }, r.get::<_, i64>(5)?, r.get::<_, i64>(6)?)),
+            )
+            .optional()
+            .map_err(e)?;
+        let out = match row {
+            None => RefreshLookup::NotFound,
+            Some((t, _, used)) if used != 0 => {
+                tx.execute("DELETE FROM refresh_tokens WHERE family = ?1", [&t.family]).map_err(e)?;
+                RefreshLookup::Reused
+            }
+            Some((_, expires, _)) if expires <= now => RefreshLookup::NotFound,
+            Some((t, _, _)) if !check(&t) => RefreshLookup::Rejected(t),
+            Some((t, _, _)) => {
+                tx.execute("UPDATE refresh_tokens SET used = 1 WHERE hash = ?1", [hash]).map_err(e)?;
+                RefreshLookup::Ok(t)
+            }
+        };
+        tx.commit().map_err(e)?;
+        Ok(out)
+    }
+
+    pub fn revoke_refresh_family(&self, family: &str) -> Res<()> {
+        self.c().execute("DELETE FROM refresh_tokens WHERE family = ?1", [family]).map_err(e)?;
+        Ok(())
+    }
+
+    pub fn delete_session(&self, hash: &str) -> Res<()> {
+        self.c().execute("DELETE FROM sessions WHERE hash = ?1", [hash]).map_err(e)?;
+        Ok(())
+    }
+
+    pub fn revoke_family_of_session_user(&self, user_id: &str) -> Res<()> {
+        self.c().execute("DELETE FROM refresh_tokens WHERE user_id = ?1", [user_id]).map_err(e)?;
+        Ok(())
+    }
+
+    pub fn key_created(&self, kid: &str) -> Res<Option<i64>> {
+        self.c().query_row("SELECT created FROM signing_keys WHERE kid = ?1", [kid], |r| r.get(0)).optional().map_err(e)
+    }
+
     pub fn purge_expired(&self, now: i64) -> Res<()> {
         let c = self.c();
-        for t in ["auth_codes", "sessions", "access_tokens"] {
+        for t in ["auth_codes", "sessions", "access_tokens", "refresh_tokens"] {
             c.execute(&format!("DELETE FROM {t} WHERE expires <= ?1"), [now]).map_err(e)?;
         }
         Ok(())

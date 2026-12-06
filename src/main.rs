@@ -9,7 +9,14 @@ use wicket::{auth, server};
 const USAGE: &str = "usage:
   wicket serve --issuer URL [--data DIR] [--listen ADDR]
   wicket user add USERNAME [--email E] [--name N]    (password is read from stdin)
-  wicket client add ID --redirect URI [--redirect URI...] [--name N] [--public]
+  wicket user passwd USERNAME      (new password from stdin; ends the user's sessions and tokens)
+  wicket user disable|enable USERNAME
+  wicket user list
+  wicket group add NAME
+  wicket group member add|remove GROUP USERNAME
+  wicket client add ID --redirect URI [--redirect URI...] [--post-logout URI...] [--name N] [--public]
+  wicket client list
+  wicket key rotate                (new signing key; published now, signs after 10 minutes)
 defaults: --data ./wicket-data   --listen 127.0.0.1:8080";
 
 fn die(msg: &str) -> ! {
@@ -75,6 +82,16 @@ fn valid_redirect(u: &str) -> bool {
     }
 }
 
+fn read_password() -> String {
+    let mut pw = String::new();
+    std::io::stdin().lock().read_line(&mut pw).ok();
+    let pw = pw.trim_end_matches(['\n', '\r']).to_string();
+    if pw.chars().count() < 8 {
+        die("password must be at least 8 characters (read from stdin)");
+    }
+    pw
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else { die(USAGE) };
@@ -91,6 +108,14 @@ fn main() {
                 let l = tokio::net::TcpListener::bind(&addr).await.unwrap_or_else(|e| die(&format!("cannot listen on {addr}: {e}")));
                 eprintln!("wicket: issuer {issuer}, listening on {addr}");
                 let p = provider.clone();
+                let p2 = provider.clone();
+                tokio::spawn(async move {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                        let p = p2.clone();
+                        let _ = tokio::task::spawn_blocking(move || p.reload_keys()).await;
+                    }
+                });
                 tokio::spawn(async move {
                     loop {
                         tokio::time::sleep(std::time::Duration::from_secs(600)).await;
@@ -101,19 +126,77 @@ fn main() {
                 server::serve(l, provider).await;
             });
         }
-        "user" if rest.first().map(String::as_str) == Some("add") => {
+        "user" => {
+            let sub = rest.first().map(String::as_str).unwrap_or_else(|| die(USAGE));
             let o = Opts::parse(&rest[1..], &[]);
-            let name = o.positional.first().unwrap_or_else(|| die(USAGE));
-            let mut pw = String::new();
-            std::io::stdin().lock().read_line(&mut pw).ok();
-            let pw = pw.trim_end_matches(['\n', '\r']);
-            if pw.chars().count() < 8 {
-                die("password must be at least 8 characters (read from stdin)");
+            let name = o.positional.first();
+            let need = || name.unwrap_or_else(|| die(USAGE));
+            match sub {
+                "add" => {
+                    let name = need();
+                    let hash = auth::hash_password(&read_password()).unwrap_or_else(|e| die(&e));
+                    let id = random_token()[..22].to_string();
+                    open_db(&o).create_user(&id, name, &hash, o.get("email"), o.get("name"), now()).unwrap_or_else(|e| die(&e));
+                    println!("user {name} created (sub {id})");
+                }
+                "passwd" => {
+                    let hash = auth::hash_password(&read_password()).unwrap_or_else(|e| die(&e));
+                    if !open_db(&o).set_password(need(), &hash).unwrap_or_else(|e| die(&e)) {
+                        die("no such user");
+                    }
+                    println!("password changed; sessions and tokens of {} ended", need());
+                }
+                "disable" | "enable" => {
+                    if !open_db(&o).set_disabled(need(), sub == "disable").unwrap_or_else(|e| die(&e)) {
+                        die("no such user");
+                    }
+                    println!("user {} {}d", need(), sub);
+                }
+                "list" => {
+                    for u in open_db(&o).list_users().unwrap_or_else(|e| die(&e)) {
+                        println!("{}\t{}\t{}{}", u.username, u.id, u.email.unwrap_or_default(), if u.disabled { "\t(disabled)" } else { "" });
+                    }
+                }
+                _ => die(USAGE),
             }
-            let hash = auth::hash_password(pw).unwrap_or_else(|e| die(&e));
-            let id = random_token()[..22].to_string();
-            open_db(&o).create_user(&id, name, &hash, o.get("email"), o.get("name"), now()).unwrap_or_else(|e| die(&e));
-            println!("user {name} created (sub {id})");
+        }
+        "group" => {
+            let sub = rest.first().map(String::as_str).unwrap_or_else(|| die(USAGE));
+            match sub {
+                "add" => {
+                    let o = Opts::parse(&rest[1..], &[]);
+                    let g = o.positional.first().unwrap_or_else(|| die(USAGE));
+                    open_db(&o).create_group(g, now()).unwrap_or_else(|e| die(&e));
+                    println!("group {g} created");
+                }
+                "member" => {
+                    let action = rest.get(1).map(String::as_str).unwrap_or_else(|| die(USAGE));
+                    let o = Opts::parse(rest.get(2..).unwrap_or(&[]), &[]);
+                    let (Some(g), Some(u)) = (o.positional.first(), o.positional.get(1)) else { die(USAGE) };
+                    let db = open_db(&o);
+                    match action {
+                        "add" => db.add_member(g, u).unwrap_or_else(|e| die(&e)),
+                        "remove" => {
+                            if !db.remove_member(g, u).unwrap_or_else(|e| die(&e)) {
+                                die("not a member");
+                            }
+                        }
+                        _ => die(USAGE),
+                    }
+                    println!("ok");
+                }
+                _ => die(USAGE),
+            }
+        }
+        "key" if rest.first().map(String::as_str) == Some("rotate") => {
+            let o = Opts::parse(&rest[1..], &[]);
+            let kid = Provider::rotate_key(&open_db(&o)).unwrap_or_else(|e| die(&e));
+            println!("new signing key {kid}; a running server picks it up within a minute and starts signing with it after 10 minutes");
+        }
+        "client" if rest.first().map(String::as_str) == Some("list") => {
+            for c in open_db(&Opts::parse(&rest[1..], &[])).list_clients().unwrap_or_else(|e| die(&e)) {
+                println!("{c}");
+            }
         }
         "client" if rest.first().map(String::as_str) == Some("add") => {
             let o = Opts::parse(&rest[1..], &["public"]);
@@ -122,7 +205,8 @@ fn main() {
             if uris.is_empty() {
                 die("at least one --redirect is required");
             }
-            if let Some(bad) = uris.iter().find(|u| !valid_redirect(u)) {
+            let logout_uris = o.all("post-logout");
+            if let Some(bad) = uris.iter().chain(&logout_uris).find(|u| !valid_redirect(u)) {
                 die(&format!("invalid redirect URI {bad:?} (absolute, no fragment, https unless loopback)"));
             }
             let secret = (!o.flag("public")).then(random_token);
@@ -131,6 +215,7 @@ fn main() {
                 secret_hash: secret.as_deref().map(token_hash),
                 name: o.get("name").unwrap_or(&id).to_string(),
                 redirect_uris: uris,
+                post_logout_uris: logout_uris,
             };
             open_db(&o).create_client(&c, now()).unwrap_or_else(|e| die(&e));
             println!("client {id} created");
