@@ -75,6 +75,7 @@ def one_mode(m):
     try:
         assert wait_for(ISS + "/jwks.json"), "IdP did not start"
         open(os.path.join(sp, "idp.xml"), "wb").write(requests.get(ISS + "/saml/metadata").content)
+        idp_entity = re.search(rb'entityID="([^"]+)"', open(os.path.join(sp, "idp.xml"), "rb").read()).group(1).decode()
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", os.path.join(sp, "sp-key.pem"),
                         "-out", os.path.join(sp, "sp-cert.pem"), "-days", "2", "-subj", "/CN=sp.example.test"],
                        check=True, capture_output=True)
@@ -96,7 +97,7 @@ def one_mode(m):
   <UnixListener address="{sp}/run/shibd.sock"/>
   <ApplicationDefaults entityID="{entity}" REMOTE_USER="mail uid" cipherSuites="DEFAULT:!EXP:!LOW:!aNULL:!eNULL:!DES:!IDEA:!SEED:!RC4:!3DES:!kRSA:!SSLv2:!SSLv3:!TLSv1:!TLSv1.1">
     <Sessions lifetime="28800" timeout="3600" relayState="ss:mem" checkAddress="false" handlerSSL="false" cookieProps="http">
-      <SSO entityID="{ISS}">SAML2</SSO>
+      <SSO entityID="{idp_entity}">SAML2</SSO>
       <Handler type="MetadataGenerator" Location="/Metadata" signing="false"/>
       <Handler type="Session" Location="/Session" showAttributeValues="true"/>
     </Sessions>
