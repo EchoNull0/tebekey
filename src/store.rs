@@ -365,6 +365,24 @@ impl Db {
         Ok(n > 0)
     }
 
+    /// (group name, member user ids)
+    pub fn list_groups(&self) -> Res<Vec<(String, Vec<String>)>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT g.name, m.user_id FROM groups g LEFT JOIN memberships m ON m.group_name = g.name ORDER BY g.name, m.user_id").map_err(e)?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))).map_err(e)?;
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
+        for row in rows {
+            let (g, u) = row.map_err(e)?;
+            if out.last().is_none_or(|(n, _)| *n != g) {
+                out.push((g.clone(), vec![]));
+            }
+            if let Some(u) = u {
+                out.last_mut().unwrap().1.push(u);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn groups_of(&self, user_id: &str) -> Res<Vec<String>> {
         let c = self.c();
         let mut st = c.prepare("SELECT group_name FROM memberships WHERE user_id = ?1 ORDER BY group_name").map_err(e)?;

@@ -83,6 +83,12 @@ impl Response {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum AuthFailure {
+    Invalid,
+    Locked,
+}
+
 pub struct Provider {
     pub db: Db,
     pub issuer: String,
@@ -305,16 +311,11 @@ impl Provider {
         let retry = |msg: &str| {
             login_page(&req.query, &client, &new_csrf, Some(msg)).with_header("set-cookie", self.cookie("wk_csrf", &new_csrf, 600))
         };
-        if self.locked_out(username, now) {
-            return retry("Too many failed attempts. Try again in a few minutes.");
-        }
-        let user = self.db.user_by_name(username).ok().flatten();
-        let ok = auth::verify_password(field("password"), user.as_ref().map(|u| u.password_hash.as_str()));
-        let (true, Some(user)) = (ok, user.filter(|u| !u.disabled)) else {
-            self.record_failure(username, now);
-            return retry("Wrong username or password.");
+        let user = match self.authenticate(username, field("password")) {
+            Ok(u) => u,
+            Err(AuthFailure::Locked) => return retry("Too many failed attempts. Try again in a few minutes."),
+            Err(AuthFailure::Invalid) => return retry("Wrong username or password."),
         };
-        self.clear_failures(username);
         let session_token = random_token();
         if self.db.insert_session(&token_hash(&session_token), &user.id, now, now + SESSION_TTL).is_err() {
             return fail("server_error", "could not create a session");
@@ -322,6 +323,27 @@ impl Provider {
         issue(&user.id, now)
             .with_header("set-cookie", self.cookie("wk_session", &session_token, SESSION_TTL))
             .with_header("set-cookie", self.cookie("wk_csrf", "", 0))
+    }
+
+    /// Password check shared by every protocol (web login, LDAP bind): same
+    /// lockout, same timing for unknown users, disabled users never pass.
+    pub fn authenticate(&self, username: &str, password: &str) -> Result<crate::store::User, AuthFailure> {
+        let now = self.now();
+        if self.locked_out(username, now) {
+            return Err(AuthFailure::Locked);
+        }
+        let user = self.db.user_by_name(username).ok().flatten();
+        let ok = auth::verify_password(password, user.as_ref().map(|u| u.password_hash.as_str()));
+        match (ok, user.filter(|u| !u.disabled)) {
+            (true, Some(u)) => {
+                self.clear_failures(username);
+                Ok(u)
+            }
+            _ => {
+                self.record_failure(username, now);
+                Err(AuthFailure::Invalid)
+            }
+        }
     }
 
     fn current_session(&self, req: &Request, now: i64) -> Option<crate::store::Session> {
