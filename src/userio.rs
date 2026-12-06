@@ -35,7 +35,16 @@ pub fn export_users(db: &Db) -> Result<Value, String> {
         })
         .collect();
     let all: Vec<&str> = groups.iter().map(|(n, _)| n.as_str()).collect();
-    Ok(json!({ "users": list, "groups": all }))
+    let types: serde_json::Map<String, Value> = db
+        .attr_types()
+        .into_iter()
+        .map(|(n, t)| (n, json!(t)))
+        .collect();
+    let mut doc = json!({ "users": list, "groups": all });
+    if !types.is_empty() {
+        doc["attribute_types"] = Value::Object(types);
+    }
+    Ok(doc)
 }
 
 pub struct ImportReport {
@@ -61,6 +70,17 @@ pub fn import_users(db: &Db, doc: &Value) -> Result<ImportReport, String> {
         .get("users")
         .and_then(|v| v.as_array())
         .ok_or("expected {\"users\": [...]}")?;
+    let mut types: Vec<(String, String)> = vec![];
+    if let Some(m) = doc.get("attribute_types").and_then(|v| v.as_object()) {
+        for (n, t) in m {
+            match t.as_str() {
+                Some(t @ ("int" | "bool")) if valid_attr_name(n) => {
+                    types.push((n.clone(), t.to_string()))
+                }
+                _ => return Err(format!("bad attribute type for {n:?} (int or bool)")),
+            }
+        }
+    }
     let mut plan: Vec<Planned> = vec![];
     for (i, u) in users.iter().enumerate() {
         let str_of = |k: &str| u.get(k).and_then(|v| v.as_str());
@@ -118,6 +138,11 @@ pub fn import_users(db: &Db, doc: &Value) -> Result<ImportReport, String> {
         added: 0,
         skipped: vec![],
     };
+    for (n, t) in &types {
+        if db.attr_type(n) != *t {
+            db.set_attr_type(n, t)?;
+        }
+    }
     for (name, hash, email, full, disabled, groups, attrs) in plan {
         let id = random_token()[..22].to_string();
         if db

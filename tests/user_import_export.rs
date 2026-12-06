@@ -150,3 +150,47 @@ fn attr_command_and_name_rules() {
     ok(&["user", "attr", "unset", "alice", "department"]);
     assert_eq!(ok(&["user", "attr", "list", "alice"]).trim(), "");
 }
+
+#[test]
+fn attribute_types_travel_with_the_export() {
+    let a = tmp("ty-a");
+    let b = tmp("ty-b");
+    let file = a.join("in.json");
+    std::fs::write(
+        &file,
+        r#"{"attribute_types":{"level":"int","admin":"bool"},"users":[
+            {"username":"alice","password":"correct horse","attributes":{"level":["7"],"admin":["true"]}}
+        ]}"#,
+    )
+    .unwrap();
+    let out = tk(&a, &["user", "import", file.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let exp = tk(&a, &["user", "export"]);
+    let doc: serde_json::Value = serde_json::from_slice(&exp.stdout).unwrap();
+    assert_eq!(
+        doc["attribute_types"],
+        serde_json::json!({"level": "int", "admin": "bool"})
+    );
+    let f2 = b.join("export.json");
+    std::fs::write(&f2, &exp.stdout).unwrap();
+    assert!(
+        tk(&b, &["user", "import", f2.to_str().unwrap()])
+            .status
+            .success()
+    );
+    let doc2: serde_json::Value =
+        serde_json::from_slice(&tk(&b, &["user", "export"]).stdout).unwrap();
+    assert_eq!(doc["attribute_types"], doc2["attribute_types"]);
+    // a bad type is rejected before anything is written
+    let bad = b.join("bad.json");
+    std::fs::write(&bad, r#"{"attribute_types":{"x":"float"},"users":[]}"#).unwrap();
+    assert!(
+        !tk(&b, &["user", "import", bad.to_str().unwrap()])
+            .status
+            .success()
+    );
+}
