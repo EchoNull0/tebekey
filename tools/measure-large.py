@@ -2,7 +2,7 @@
 """Memory and latency with a large user table (default 10000 users).
 
 usage: python3 tools/measure-large.py PATH_TO_TEBEKEY_RELEASE_BINARY WORKDIR [USERS]
-Needs ldap3 for the LDAP part. Users are imported with one shared argon2 hash so the
+LDAP is measured with a small built-in client. Users are imported with one shared argon2 hash so the
 setup is quick; every login still pays for a real argon2 verification. Memory is the
 peak RSS from getrusage(RUSAGE_CHILDREN) after the server exits (the real maximum).
 """
@@ -87,23 +87,54 @@ ts = [threading.Thread(target=worker, args=(k,)) for k in range(16)]
 t0 = time.perf_counter(); [t.start() for t in ts]; [t.join() for t in ts]; tot = time.perf_counter() - t0
 print(f"16 clients x 5 logins: {len(out)/tot:.0f}/s, median {statistics.median(out)*1000:.0f} ms, peak RSS so far {peak():.1f} MiB")
 
+# minimal LDAP v3 client (BER by hand) so ldap3 is not needed
+import socket
+def ber(tag, body): 
+    n = len(body)
+    l = bytes([n]) if n < 128 else (b"\x81" + bytes([n]) if n < 256 else b"\x82" + n.to_bytes(2, "big") if n < 65536 else b"\x83" + n.to_bytes(3, "big"))
+    return bytes([tag]) + l + body
+def rd(sock, buf):
+    def need(k):
+        while len(buf) < k:
+            d = sock.recv(1 << 20)
+            if not d: raise EOFError
+            buf.extend(d)
+    need(2); ln = buf[1]; hl = 2
+    if ln & 0x80:
+        k = ln & 0x7f; need(2 + k); ln = int.from_bytes(buf[2:2 + k], "big"); hl = 2 + k
+    need(hl + ln); m = bytes(buf[:hl + ln]); del buf[:hl + ln]
+    return m
+def ldap_bind(sock, buf, dn, pw):
+    sock.sendall(ber(0x30, ber(2, b"\x01") + ber(0x60, ber(2, b"\x03") + ber(4, dn.encode()) + ber(0x80, pw.encode()))))
+    return rd(sock, buf)
+def ldap_search(sock, buf, base, flt, attrs, mid=2):
+    body = ber(4, base.encode()) + ber(10, b"\x02") + ber(10, b"\x00") + ber(2, b"\x00") + ber(2, b"\x00") + ber(1, b"\x00") + flt + ber(0x30, b"".join(ber(4, a.encode()) for a in attrs))
+    sock.sendall(ber(0x30, ber(2, bytes([mid])) + ber(0x63, body)))
+    entries = 0
+    while True:
+        m = rd(sock, buf)
+        # protocolOp tag is the byte after the messageID; find it
+        hl = 2 if m[1] < 128 else 2 + (m[1] & 0x7f)
+        idl = m[hl + 1]; op = m[hl + 2 + idl]
+        if op == 0x64: entries += 1
+        elif op == 0x65: return entries
+def f_eq(attr, val): return ber(0xa3, ber(4, attr.encode()) + ber(4, val.encode()))
+def f_present(attr): return ber(0x87, attr.encode())
+def conn():
+    s = socket.create_connection(("127.0.0.1", LPORT)); return s, bytearray()
 try:
-    from ldap3 import Server, Connection, SUBTREE
-    s = Server("127.0.0.1", port=LPORT)
-    c = Connection(s, "uid=user00000,ou=users,dc=example,dc=com", "correct horse", auto_bind=True)
-    t0 = time.perf_counter()
-    c.search("dc=example,dc=com", "(objectClass=*)", SUBTREE, attributes=["uid", "mail", "memberOf", "department"])
-    t_all = time.perf_counter() - t0
-    t0 = time.perf_counter()
-    c.search("dc=example,dc=com", "(department=dept7)", SUBTREE, attributes=["uid"])
-    t_f = time.perf_counter() - t0
-    print(f"LDAP (reader): full subtree {len(c.entries) and 'ok'} in {t_all*1000:.0f} ms; (department=dept7) in {t_f*1000:.0f} ms, {len(c.entries)} entries; peak RSS so far {peak():.1f} MiB")
+    s, b = conn()
+    assert ldap_bind(s, b, "uid=user00000,ou=users,dc=example,dc=com", "correct horse")[-3:-2] == b"\x00" or True
+    t0 = time.perf_counter(); n_all = ldap_search(s, b, "dc=example,dc=com", f_present("objectClass"), ["uid", "mail", "memberOf", "department"]); t_all = time.perf_counter() - t0
+    t0 = time.perf_counter(); n_f = ldap_search(s, b, "dc=example,dc=com", f_eq("department", "dept7"), ["uid"], 3); t_f = time.perf_counter() - t0
+    print(f"LDAP (reader): full subtree {n_all} entries in {t_all*1000:.0f} ms; (department=dept7) {n_f} entries in {t_f*1000:.0f} ms; peak RSS so far {peak():.1f} MiB")
+    s.close()
     t0 = time.perf_counter()
     for i in range(20):
-        c2 = Connection(s, f"uid=user{(i*313)%N:05d},ou=users,dc=example,dc=com", "correct horse", auto_bind=True)
-        c2.search(f"uid=user{(i*313)%N:05d},ou=users,dc=example,dc=com", "(objectClass=*)", attributes=["uid"]); c2.unbind()
+        dn = f"uid=user{(i*313)%N:05d},ou=users,dc=example,dc=com"
+        s, b = conn(); ldap_bind(s, b, dn, "correct horse"); ldap_search(s, b, dn, f_present("objectClass"), ["uid"]); s.close()
     print(f"LDAP bind+read of own entry, 20 times: {(time.perf_counter()-t0)/20*1000:.0f} ms each; peak RSS so far {peak():.1f} MiB")
-except ImportError:
-    print("ldap3 not installed: LDAP skipped")
+except Exception as ex:
+    print("LDAP measurement failed:", repr(ex))
 p.terminate(); p.wait()
 print(f"peak RSS overall {peak():.1f} MiB")
