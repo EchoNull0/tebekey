@@ -120,8 +120,8 @@ impl Provider {
             return Ok(Identity { key: SigningKeyPair::from_der("saml".into(), &der)?, cert });
         }
         let key = SigningKeyPair::generate("saml".into());
-        let host = self.issuer.split("://").nth(1).unwrap_or("wicket").split('/').next().unwrap_or("wicket");
-        let cert = self_signed_cert(&key, &format!("Wicket SAML signing ({host})"), self.now());
+        let host = self.issuer.split("://").nth(1).unwrap_or("tebekey").split('/').next().unwrap_or("tebekey");
+        let cert = self_signed_cert(&key, &format!("Tebekey SAML signing ({host})"), self.now());
         let (der, cert) = self.db.set_saml_key(&key.to_der(), &cert, self.now())?;
         Ok(Identity { key: SigningKeyPair::from_der("saml".into(), &der)?, cert })
     }

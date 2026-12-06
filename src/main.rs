@@ -1,35 +1,35 @@
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
-use wicket::oidc::Provider;
-use wicket::store::{Client, Db};
-use wicket::util::*;
-use wicket::{auth, server};
+use tebekey::oidc::Provider;
+use tebekey::store::{Client, Db};
+use tebekey::util::*;
+use tebekey::{auth, server};
 
 const USAGE: &str = "usage:
-  wicket serve --issuer URL [--data DIR] [--listen ADDR] [--ldap-listen ADDR --ldap-base DN [--ldap-readers GROUP]]
-  wicket user add USERNAME [--email E] [--name N]    (password is read from stdin)
-  wicket user passwd USERNAME      (new password from stdin; ends the user's sessions and tokens)
-  wicket user disable|enable USERNAME
-  wicket user totp enable|disable USERNAME   (enable prints the secret and otpauth:// URI once; LDAP then needs password+code)
-  wicket user list
-  wicket group add NAME
-  wicket group member add|remove GROUP USERNAME
-  wicket client add ID --redirect URI [--redirect URI...] [--post-logout URI...] [--name N] [--public]
-  wicket client list
-  wicket saml sp add ENTITY_ID --acs URL [--acs URL...] | --metadata FILE   [--name N] [--name-id persistent|email|username] [--sign assertion|response|both]
-  wicket saml sp list              (the IdP metadata is served at <issuer>/saml/metadata)
-  wicket backup FILE               (consistent copy, safe while the server runs; refuses to overwrite)
-  wicket restore FILE [--force]    (stop the server first; checks the file; keeps the old data as wicket.db.before-restore)
-  wicket master-key generate       (prints a new key; keep it OUTSIDE the data directory and its backups)
-  wicket encrypt-secrets           (encrypts signing keys and TOTP secrets already stored in the clear; needs the master key)
-  wicket key rotate                (new signing key; published now, signs after 10 minutes)
-master key (optional, recommended): --master-key-file PATH (mode 600) or env WICKET_MASTER_KEY, for every command
-defaults: --data ./wicket-data   --listen 127.0.0.1:8080   --ldap-readers ldap-readers
+  tebekey serve --issuer URL [--data DIR] [--listen ADDR] [--ldap-listen ADDR --ldap-base DN [--ldap-readers GROUP]]
+  tebekey user add USERNAME [--email E] [--name N]    (password is read from stdin)
+  tebekey user passwd USERNAME      (new password from stdin; ends the user's sessions and tokens)
+  tebekey user disable|enable USERNAME
+  tebekey user totp enable|disable USERNAME   (enable prints the secret and otpauth:// URI once; LDAP then needs password+code)
+  tebekey user list
+  tebekey group add NAME
+  tebekey group member add|remove GROUP USERNAME
+  tebekey client add ID --redirect URI [--redirect URI...] [--post-logout URI...] [--name N] [--public]
+  tebekey client list
+  tebekey saml sp add ENTITY_ID --acs URL [--acs URL...] | --metadata FILE   [--name N] [--name-id persistent|email|username] [--sign assertion|response|both]
+  tebekey saml sp list              (the IdP metadata is served at <issuer>/saml/metadata)
+  tebekey backup FILE               (consistent copy, safe while the server runs; refuses to overwrite)
+  tebekey restore FILE [--force]    (stop the server first; checks the file; keeps the old data as tebekey.db.before-restore)
+  tebekey master-key generate       (prints a new key; keep it OUTSIDE the data directory and its backups)
+  tebekey encrypt-secrets           (encrypts signing keys and TOTP secrets already stored in the clear; needs the master key)
+  tebekey key rotate                (new signing key; published now, signs after 10 minutes)
+master key (optional, recommended): --master-key-file PATH (mode 600) or env TEBEKEY_MASTER_KEY, for every command
+defaults: --data ./tebekey-data   --listen 127.0.0.1:8080   --ldap-readers ldap-readers
 LDAP is read-only and unencrypted: bind it to loopback or a trusted network only.";
 
 fn die(msg: &str) -> ! {
-    eprintln!("wicket: {msg}");
+    eprintln!("tebekey: {msg}");
     std::process::exit(2)
 }
 
@@ -69,7 +69,7 @@ impl Opts {
     }
 }
 
-fn master_key(o: &Opts) -> Option<wicket::vault::Vault> {
+fn master_key(o: &Opts) -> Option<tebekey::vault::Vault> {
     let text = match o.get("master-key-file") {
         Some(f) => {
             use std::os::unix::fs::PermissionsExt;
@@ -79,15 +79,15 @@ fn master_key(o: &Opts) -> Option<wicket::vault::Vault> {
             }
             std::fs::read_to_string(f).unwrap_or_else(|e| die(&format!("cannot read {f}: {e}")))
         }
-        None => std::env::var("WICKET_MASTER_KEY").ok()?,
+        None => std::env::var("TEBEKEY_MASTER_KEY").ok()?,
     };
-    Some(wicket::vault::Vault::from_encoded(&text).unwrap_or_else(|e| die(&e)))
+    Some(tebekey::vault::Vault::from_encoded(&text).unwrap_or_else(|e| die(&e)))
 }
 
 fn open_db(o: &Opts) -> Db {
-    let dir = PathBuf::from(o.get("data").unwrap_or("./wicket-data"));
+    let dir = PathBuf::from(o.get("data").unwrap_or("./tebekey-data"));
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| die(&format!("cannot create {}: {e}", dir.display())));
-    let db = Db::open(&dir.join("wicket.db")).unwrap_or_else(|e| die(&e));
+    let db = Db::open(&dir.join("tebekey.db")).unwrap_or_else(|e| die(&e));
     match master_key(o) {
         Some(v) => db.with_vault(v),
         None => db,
@@ -122,7 +122,7 @@ fn main() {
             let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
             rt.block_on(async {
                 let l = tokio::net::TcpListener::bind(&addr).await.unwrap_or_else(|e| die(&format!("cannot listen on {addr}: {e}")));
-                eprintln!("wicket: issuer {issuer}, listening on {addr}");
+                eprintln!("tebekey: issuer {issuer}, listening on {addr}");
                 let p = provider.clone();
                 let p2 = provider.clone();
                 tokio::spawn(async move {
@@ -142,10 +142,10 @@ fn main() {
                 #[cfg(feature = "ldap")]
                 if let Some(laddr) = o.get("ldap-listen") {
                     let base = o.get("ldap-base").unwrap_or_else(|| die("--ldap-listen needs --ldap-base (example: dc=example,dc=com)"));
-                    let dir = Arc::new(wicket::ldap::Directory::new(base, o.get("ldap-readers").unwrap_or("ldap-readers")).unwrap_or_else(|e| die(&e)));
+                    let dir = Arc::new(tebekey::ldap::Directory::new(base, o.get("ldap-readers").unwrap_or("ldap-readers")).unwrap_or_else(|e| die(&e)));
                     let ll = tokio::net::TcpListener::bind(laddr).await.unwrap_or_else(|e| die(&format!("cannot listen on {laddr}: {e}")));
-                    eprintln!("wicket: LDAP (read-only) on {laddr}, base {base}");
-                    tokio::spawn(wicket::ldap::serve(ll, provider.clone(), dir));
+                    eprintln!("tebekey: LDAP (read-only) on {laddr}, base {base}");
+                    tokio::spawn(tebekey::ldap::serve(ll, provider.clone(), dir));
                 }
                 server::serve(l, provider).await;
             });
@@ -183,15 +183,15 @@ fn main() {
                     match action {
                         "enable" => {
                             let mut secret = random_bytes::<20>();
-                            while secret.starts_with(wicket::vault::MARKER) {
+                            while secret.starts_with(tebekey::vault::MARKER) {
                                 secret = random_bytes::<20>(); // never look like an encrypted value
                             }
                             if !db.set_totp(user, &secret, now()).unwrap_or_else(|e| die(&e)) {
                                 die("no such user");
                             }
                             println!("TOTP enabled for {user}. Add it to an authenticator app now; the secret is not shown again.");
-                            println!("secret: {}", wicket::totp::base32(&secret));
-                            println!("uri:    {}", wicket::totp::otpauth_uri("Wicket", user, &secret));
+                            println!("secret: {}", tebekey::totp::base32(&secret));
+                            println!("uri:    {}", tebekey::totp::otpauth_uri("Tebekey", user, &secret));
                         }
                         "disable" => {
                             if !db.remove_totp(user).unwrap_or_else(|e| die(&e)) {
@@ -247,14 +247,14 @@ fn main() {
                     let (entity, acs) = match o.get("metadata") {
                         Some(f) => {
                             let xml = std::fs::read_to_string(f).unwrap_or_else(|e| die(&format!("cannot read {f}: {e}")));
-                            wicket::saml::parse_sp_metadata(&xml).unwrap_or_else(|e| die(&format!("metadata: {e}")))
+                            tebekey::saml::parse_sp_metadata(&xml).unwrap_or_else(|e| die(&format!("metadata: {e}")))
                         }
                         None => (o.positional.first().unwrap_or_else(|| die(USAGE)).clone(), o.all("acs")),
                     };
                     if acs.is_empty() {
                         die("at least one --acs URL (or --metadata) is required");
                     }
-                    if let Some(bad) = acs.iter().find(|u| !wicket::util::valid_redirect(u)) {
+                    if let Some(bad) = acs.iter().find(|u| !tebekey::util::valid_redirect(u)) {
                         die(&format!("invalid ACS URL {bad:?} (absolute, no fragment, https unless loopback)"));
                     }
                     let name_id = o.get("name-id").unwrap_or("persistent");
@@ -262,7 +262,7 @@ fn main() {
                     if !["persistent", "email", "username"].contains(&name_id) || !["assertion", "response", "both"].contains(&sign) {
                         die("--name-id: persistent|email|username, --sign: assertion|response|both");
                     }
-                    let sp = wicket::store::ServiceProvider { entity_id: entity.clone(), name: o.get("name").unwrap_or(&entity).to_string(), acs_urls: acs, name_id: name_id.into(), sign: sign.into() };
+                    let sp = tebekey::store::ServiceProvider { entity_id: entity.clone(), name: o.get("name").unwrap_or(&entity).to_string(), acs_urls: acs, name_id: name_id.into(), sign: sign.into() };
                     open_db(&o).create_sp(&sp, now()).unwrap_or_else(|e| die(&e));
                     println!("service provider {entity} added; give it the IdP metadata from <issuer>/saml/metadata");
                 }
@@ -275,13 +275,13 @@ fn main() {
             }
         }
         "master-key" if rest.first().map(String::as_str) == Some("generate") => {
-            println!("{}", wicket::vault::Vault::generate_encoded());
-            eprintln!("Store this key in a file with mode 600 outside the data directory, then run `wicket encrypt-secrets --master-key-file FILE` once.");
+            println!("{}", tebekey::vault::Vault::generate_encoded());
+            eprintln!("Store this key in a file with mode 600 outside the data directory, then run `tebekey encrypt-secrets --master-key-file FILE` once.");
         }
         "encrypt-secrets" => {
             let o = Opts::parse(rest, &[]);
             if master_key(&o).is_none() {
-                die("give the master key with --master-key-file PATH or WICKET_MASTER_KEY");
+                die("give the master key with --master-key-file PATH or TEBEKEY_MASTER_KEY");
             }
             let n = open_db(&o).encrypt_secrets().unwrap_or_else(|e| die(&e));
             println!("{n} secret(s) encrypted; every later command needs the same master key");
@@ -296,17 +296,17 @@ fn main() {
             let o = Opts::parse(rest, &["force"]);
             let f = o.positional.first().unwrap_or_else(|| die(USAGE));
             let v = Db::verify_file(std::path::Path::new(f)).unwrap_or_else(|e| die(&format!("{f}: {e}")));
-            let dir = PathBuf::from(o.get("data").unwrap_or("./wicket-data"));
+            let dir = PathBuf::from(o.get("data").unwrap_or("./tebekey-data"));
             std::fs::create_dir_all(&dir).unwrap_or_else(|e| die(&e.to_string()));
-            let live = dir.join("wicket.db");
+            let live = dir.join("tebekey.db");
             if live.exists() {
                 if !o.flag("force") {
                     die("data already exists in the data directory; add --force to replace it (the old file is kept)");
                 }
-                let keep = dir.join("wicket.db.before-restore");
+                let keep = dir.join("tebekey.db.before-restore");
                 std::fs::rename(&live, &keep).unwrap_or_else(|e| die(&format!("cannot keep the old data: {e}")));
                 for ext in ["-wal", "-shm"] {
-                    let _ = std::fs::remove_file(dir.join(format!("wicket.db{ext}")));
+                    let _ = std::fs::remove_file(dir.join(format!("tebekey.db{ext}")));
                 }
             }
             std::fs::copy(f, &live).unwrap_or_else(|e| die(&format!("cannot copy: {e}")));
@@ -332,7 +332,7 @@ fn main() {
                 die("at least one --redirect is required");
             }
             let logout_uris = o.all("post-logout");
-            if let Some(bad) = uris.iter().chain(&logout_uris).find(|u| !wicket::util::valid_redirect(u)) {
+            if let Some(bad) = uris.iter().chain(&logout_uris).find(|u| !tebekey::util::valid_redirect(u)) {
                 die(&format!("invalid redirect URI {bad:?} (absolute, no fragment, https unless loopback)"));
             }
             let secret = (!o.flag("public")).then(random_token);

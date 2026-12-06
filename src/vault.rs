@@ -21,7 +21,7 @@ impl Vault {
         Vault { cipher: XChaCha20Poly1305::new(&Key::from(*key)) }
     }
 
-    /// `text` is the base64url form printed by `wicket master-key generate`.
+    /// `text` is the base64url form printed by `tebekey master-key generate`.
     pub fn from_encoded(text: &str) -> Result<Vault, String> {
         let bytes = crate::util::b64_decode(text.trim()).ok_or("the master key is not valid base64url")?;
         let key: [u8; 32] = bytes.try_into().map_err(|_| "the master key must be exactly 32 bytes".to_string())?;
@@ -71,7 +71,7 @@ pub fn open_opt(vault: Option<&Vault>, aad: &str, stored: &[u8]) -> Result<Vec<u
     }
     match vault {
         Some(v) => v.open(aad, stored),
-        None => Err("the data holds encrypted secrets: give the master key (--master-key-file or WICKET_MASTER_KEY)".into()),
+        None => Err("the data holds encrypted secrets: give the master key (--master-key-file or TEBEKEY_MASTER_KEY)".into()),
     }
 }
 

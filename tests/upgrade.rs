@@ -1,10 +1,10 @@
 use rusqlite::Connection;
-use wicket::store::Db;
+use tebekey::store::Db;
 
 fn old_file(name: &str, sql: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("wicket-upgrade-{}-{}", name, wicket::util::random_token()));
+    let dir = std::env::temp_dir().join(format!("tebekey-upgrade-{}-{}", name, tebekey::util::random_token()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("wicket.db");
+    let path = dir.join("tebekey.db");
     Connection::open(&path).unwrap().execute_batch(sql).unwrap();
     path
 }
@@ -50,12 +50,12 @@ fn schema_v2_data_opens_and_gets_saml_tables() {
     let db = Db::open(&path).unwrap();
     assert_eq!(db.groups_of("u1").unwrap(), vec!["staff"]);
     assert!(db.session("sess-hash", 5000).unwrap().is_some());
-    let sp = wicket::store::ServiceProvider { entity_id: "https://sp.test/m".into(), name: "SP".into(), acs_urls: vec!["https://sp.test/acs".into()], name_id: "persistent".into(), sign: "assertion".into() };
+    let sp = tebekey::store::ServiceProvider { entity_id: "https://sp.test/m".into(), name: "SP".into(), acs_urls: vec!["https://sp.test/acs".into()], name_id: "persistent".into(), sign: "assertion".into() };
     db.create_sp(&sp, 0).unwrap();
     assert_eq!(db.sp("https://sp.test/m").unwrap().unwrap().acs_urls, vec!["https://sp.test/acs"]);
     // the refresh token written by the old version is still honoured
     match db.use_refresh("rt-hash", 5000, &|_| true).unwrap() {
-        wicket::store::RefreshLookup::Ok(t) => assert_eq!(t.user_id, "u1"),
+        tebekey::store::RefreshLookup::Ok(t) => assert_eq!(t.user_id, "u1"),
         _ => panic!("old refresh token must still work"),
     }
 }
@@ -66,7 +66,7 @@ fn schema_v1_data_reaches_the_latest_version() {
     drop(Db::open(&path).unwrap());
     let c = Connection::open(&path).unwrap();
     let v: i64 = c.query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0)).unwrap();
-    assert_eq!(v, wicket::store::SCHEMA_VERSION);
+    assert_eq!(v, tebekey::store::SCHEMA_VERSION);
 }
 
 #[test]
@@ -79,7 +79,7 @@ fn backup_and_restore_roundtrip() {
     assert!(db.backup_to(&out).is_err(), "must not overwrite an existing backup");
     // the live database keeps working and the copy is complete and independent
     db.create_group("later", 6).unwrap();
-    assert_eq!(Db::verify_file(&out).unwrap(), wicket::store::SCHEMA_VERSION);
+    assert_eq!(Db::verify_file(&out).unwrap(), tebekey::store::SCHEMA_VERSION);
     let copy = Db::open(&out).unwrap();
     let names: Vec<String> = copy.list_groups().unwrap().into_iter().map(|g| g.0).collect();
     assert_eq!(names, vec!["added-after", "staff"]);

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Peak memory and login latency of a release build.
 
-usage: python3 tools/measure.py PATH_TO_WICKET_RELEASE_BINARY WORKDIR
+usage: python3 tools/measure.py PATH_TO_TEBEKEY_RELEASE_BINARY WORKDIR
 Peak RSS comes from getrusage(RUSAGE_CHILDREN) after the server has exited,
 so it is the real maximum, not a sample. Needs only the standard library.
 """

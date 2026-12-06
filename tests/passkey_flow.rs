@@ -1,9 +1,9 @@
 use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 use serde_json::{Value, json};
-use wicket::auth::hash_password;
-use wicket::oidc::*;
-use wicket::store::Db;
-use wicket::util::*;
+use tebekey::auth::hash_password;
+use tebekey::oidc::*;
+use tebekey::store::Db;
+use tebekey::util::*;
 
 const ISS: &str = "https://id.example.test";
 const RP: &str = "id.example.test";
@@ -234,7 +234,7 @@ fn registration_checks() {
     assert_eq!(finish(&p, &a, "replay", &cd, &att).status, 400);
     // and expires
     let ch = challenge_of(&begin(&p, &a, "correct horse"));
-    p.advance_clock(wicket::webauthn::CHALLENGE_TTL + 1);
+    p.advance_clock(tebekey::webauthn::CHALLENGE_TTL + 1);
     let (cd, att) = Authenticator::new(4).register(&ch);
     assert_eq!(finish(&p, &a, "late", &cd, &att).status, 400);
 }
@@ -270,7 +270,7 @@ fn assertion_checks() {
     fails(&p, v);
     // expired challenge
     let ch = login_challenge(&p);
-    p.advance_clock(wicket::webauthn::CHALLENGE_TTL + 1);
+    p.advance_clock(tebekey::webauthn::CHALLENGE_TTL + 1);
     fails(&p, auth.assert_with(&ch, ISS, RP, 0x05, Some(103), None));
     // tampered client data
     let mut v = auth.assert_with(&login_challenge(&p), ISS, RP, 0x05, Some(104), None);
@@ -302,7 +302,7 @@ fn passkey_login_through_oidc_authorize() {
     let p = setup();
     let mut auth = Authenticator::new(8);
     register_passkey(&p, &account(&p, &password_login(&p, "alice", "correct horse")), &auth);
-    p.db.create_client(&wicket::store::Client { client_id: "spa".into(), secret_hash: None, name: "SPA".into(), redirect_uris: vec!["https://app.example.test/cb".into()], post_logout_uris: vec![] }, 0).unwrap();
+    p.db.create_client(&tebekey::store::Client { client_id: "spa".into(), secret_hash: None, name: "SPA".into(), redirect_uris: vec!["https://app.example.test/cb".into()], post_logout_uris: vec![] }, 0).unwrap();
     let c = b64(&sha256(b"v"));
     let q = format!("client_id=spa&redirect_uri={}&response_type=code&scope=openid&code_challenge={c}&code_challenge_method=S256", percent_encode("https://app.example.test/cb"));
     let page = p.handle(&Request { method: "GET".into(), path: "/authorize".into(), query: q.clone(), cookie: None, authorization: None, content_type: None, body: String::new() });
@@ -349,11 +349,11 @@ fn parsers_survive_garbage() {
         for _ in 0..(next() % 4) { let i = (next() as usize) % a.len(); a[i] = next() as u8; }
         if next() % 3 == 0 { let cut = (next() as usize) % a.len(); a.truncate(cut); }
         if next() % 5 == 0 { let i = (next() as usize) % c.len(); c[i] = next() as u8; }
-        let _ = wicket::webauthn::verify_registration(RP, ISS, "ch", &c, &a);
+        let _ = tebekey::webauthn::verify_registration(RP, ISS, "ch", &c, &a);
         let junk: Vec<u8> = (0..(next() % 120)).map(|_| next() as u8).collect();
-        let _ = wicket::webauthn::parse_auth_data(&junk);
-        let _ = wicket::webauthn::verify_assertion(RP, ISS, "ch", &junk, &c, &junk, &junk);
+        let _ = tebekey::webauthn::parse_auth_data(&junk);
+        let _ = tebekey::webauthn::verify_assertion(RP, ISS, "ch", &junk, &c, &junk, &junk);
     }
     // sanity: the unmodified registration verifies
-    assert!(wicket::webauthn::verify_registration(RP, ISS, "ch", &cd, &att).is_ok());
+    assert!(tebekey::webauthn::verify_registration(RP, ISS, "ch", &cd, &att).is_ok());
 }

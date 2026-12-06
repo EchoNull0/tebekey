@@ -1,13 +1,13 @@
 use rusqlite::Connection;
-use wicket::auth::hash_password;
-use wicket::oidc::Provider;
-use wicket::store::Db;
-use wicket::vault::{MARKER, Vault};
+use tebekey::auth::hash_password;
+use tebekey::oidc::Provider;
+use tebekey::store::Db;
+use tebekey::vault::{MARKER, Vault};
 
 fn tmp(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("wicket-vault-{name}-{}", wicket::util::random_token()));
+    let dir = std::env::temp_dir().join(format!("tebekey-vault-{name}-{}", tebekey::util::random_token()));
     std::fs::create_dir_all(&dir).unwrap();
-    dir.join("wicket.db")
+    dir.join("tebekey.db")
 }
 
 fn raw(path: &std::path::Path, sql: &str) -> Vec<u8> {
@@ -56,7 +56,7 @@ fn existing_plain_data_can_be_encrypted_in_place() {
     assert!(!raw(&path, "SELECT secret FROM user_totp").starts_with(MARKER));
     let jwks_before = {
         let p = Provider::new(Db::open(&path).unwrap(), "https://id.example.test").unwrap();
-        let r = p.handle(&wicket::oidc::Request { method: "GET".into(), path: "/jwks.json".into(), query: String::new(), cookie: None, authorization: None, content_type: None, body: String::new() });
+        let r = p.handle(&tebekey::oidc::Request { method: "GET".into(), path: "/jwks.json".into(), query: String::new(), cookie: None, authorization: None, content_type: None, body: String::new() });
         String::from_utf8(r.body).unwrap()
     };
     // a vault can read the plain rows ...
@@ -69,7 +69,7 @@ fn existing_plain_data_can_be_encrypted_in_place() {
     assert!(raw(&path, "SELECT secret FROM user_totp").starts_with(MARKER));
     // same keys after conversion: the published JWKS did not change
     let p = Provider::new(Db::open(&path).unwrap().with_vault(vault(3)), "https://id.example.test").unwrap();
-    let r = p.handle(&wicket::oidc::Request { method: "GET".into(), path: "/jwks.json".into(), query: String::new(), cookie: None, authorization: None, content_type: None, body: String::new() });
+    let r = p.handle(&tebekey::oidc::Request { method: "GET".into(), path: "/jwks.json".into(), query: String::new(), cookie: None, authorization: None, content_type: None, body: String::new() });
     assert_eq!(String::from_utf8(r.body).unwrap(), jwks_before);
 }
 

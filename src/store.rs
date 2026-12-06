@@ -738,7 +738,7 @@ impl Db {
         if ok != "ok" {
             return Err(format!("integrity check failed: {ok}"));
         }
-        let v: i64 = conn.query_row("SELECT COALESCE(MAX(version), 0) FROM schema_version", [], |r| r.get(0)).map_err(|_| "not a Wicket data file".to_string())?;
+        let v: i64 = conn.query_row("SELECT COALESCE(MAX(version), 0) FROM schema_version", [], |r| r.get(0)).map_err(|_| "not a Tebekey data file".to_string())?;
         if v as usize > MIGRATIONS.len() {
             return Err(format!("backup is from a newer version (schema {v}, this build knows {})", MIGRATIONS.len()));
         }
@@ -791,7 +791,7 @@ mod tests {
 
     #[test]
     fn refuses_newer_schema() {
-        let dir = std::env::temp_dir().join(format!("wicket-test-{}", crate::util::random_token()));
+        let dir = std::env::temp_dir().join(format!("tebekey-test-{}", crate::util::random_token()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("db");
         drop(Db::open(&p).unwrap());

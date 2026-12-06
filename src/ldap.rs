@@ -125,7 +125,7 @@ impl Entry {
 const OPERATIONAL: &[&str] = &["entryuuid"];
 
 fn uuid_for(kind: &str, id: &str) -> String {
-    let h = sha256(format!("wicket-entry:{kind}:{id}").as_bytes());
+    let h = sha256(format!("tebekey-entry:{kind}:{id}").as_bytes());
     let mut b = [0u8; 16];
     b.copy_from_slice(&h[..16]);
     b[6] = (b[6] & 0x0f) | 0x50;
@@ -171,7 +171,7 @@ impl Directory {
                 ("namingContexts".into(), vec![self.base.clone()]),
                 ("supportedLDAPVersion".into(), vec!["3".into()]),
                 ("subschemaSubentry".into(), vec![]),
-                ("vendorName".into(), vec!["Wicket".into()]),
+                ("vendorName".into(), vec!["Tebekey".into()]),
                 ("supportedExtension".into(), vec!["1.3.6.1.4.1.4203.1.11.3".into()]),
             ],
         }

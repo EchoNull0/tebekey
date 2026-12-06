@@ -1,7 +1,7 @@
-use wicket::auth::hash_password;
-use wicket::oidc::*;
-use wicket::store::{Client, Db};
-use wicket::util::*;
+use tebekey::auth::hash_password;
+use tebekey::oidc::*;
+use tebekey::store::{Client, Db};
+use tebekey::util::*;
 
 const ISS: &str = "https://id.example.test";
 const CB: &str = "https://app.example.test/cb";

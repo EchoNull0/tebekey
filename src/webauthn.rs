@@ -330,7 +330,7 @@ impl Provider {
         json_response(
             200,
             &json!({ "publicKey": {
-                "rp": { "id": self.rp_id(), "name": "Wicket" },
+                "rp": { "id": self.rp_id(), "name": "Tebekey" },
                 "user": { "id": b64(user.id.as_bytes()), "name": user.username, "displayName": user.name.clone().unwrap_or(user.username.clone()) },
                 "challenge": challenge,
                 "pubKeyCredParams": [{ "type": "public-key", "alg": -7 }],

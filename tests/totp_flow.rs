@@ -1,11 +1,11 @@
 use std::sync::Arc;
-use wicket::auth::hash_password;
-use wicket::ldap::{Directory, Outcome, Session};
-use wicket::ber::*;
-use wicket::oidc::*;
-use wicket::store::{Client, Db, ServiceProvider};
-use wicket::totp::{code_for_step, step_at};
-use wicket::util::*;
+use tebekey::auth::hash_password;
+use tebekey::ldap::{Directory, Outcome, Session};
+use tebekey::ber::*;
+use tebekey::oidc::*;
+use tebekey::store::{Client, Db, ServiceProvider};
+use tebekey::totp::{code_for_step, step_at};
+use tebekey::util::*;
 
 const ISS: &str = "https://id.example.test";
 const CB: &str = "https://app.example.test/cb";

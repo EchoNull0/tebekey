@@ -63,7 +63,7 @@ pub fn verify_password(password: &str, stored: Option<&str>) -> bool {
 fn dummy_hash() -> String {
     use std::sync::OnceLock;
     static D: OnceLock<String> = OnceLock::new();
-    D.get_or_init(|| hash_password("wicket-dummy-password").expect("hash")).clone()
+    D.get_or_init(|| hash_password("tebekey-dummy-password").expect("hash")).clone()
 }
 
 #[cfg(test)]

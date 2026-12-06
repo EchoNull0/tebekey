@@ -1,9 +1,9 @@
 use std::sync::Arc;
-use wicket::auth::hash_password;
-use wicket::ber::*;
-use wicket::ldap::*;
-use wicket::oidc::Provider;
-use wicket::store::Db;
+use tebekey::auth::hash_password;
+use tebekey::ber::*;
+use tebekey::ldap::*;
+use tebekey::oidc::Provider;
+use tebekey::store::Db;
 
 const BASE: &str = "dc=example,dc=com";
 

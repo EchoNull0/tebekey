@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Interoperability check: drive a real wicket server with independent OIDC
+"""Interoperability check: drive a real tebekey server with independent OIDC
 client libraries (authlib, PyJWT). Not our own code deciding what is right.
 
-usage: OIDC_VENV_PYTHON tools/interop.py PATH_TO_WICKET_BINARY WORKDIR
+usage: OIDC_VENV_PYTHON tools/interop.py PATH_TO_TEBEKEY_BINARY WORKDIR
 """
 import os, re, subprocess, sys, time, shutil, urllib.parse
 import requests
@@ -185,7 +185,7 @@ try:
     md = etree.fromstring(requests.get(ISS + "/saml/metadata").content)
     cert_der = base64.b64decode(md.find(".//" + DS + "X509Certificate").text)
     cert = x509.load_der_x509_certificate(cert_der)
-    check("hand-built certificate parses (cryptography)", cert.subject.rfc4514_string().startswith("CN=Wicket SAML signing"))
+    check("hand-built certificate parses (cryptography)", cert.subject.rfc4514_string().startswith("CN=Tebekey SAML signing"))
     cert.public_key().verify(cert.signature, cert.tbs_certificate_bytes, padding.PKCS1v15(), cert.signature_hash_algorithm)
     check("certificate is validly self-signed with SHA-256", cert.signature_hash_algorithm.name == "sha256")
     check("certificate key is RSA and currently valid", cert.public_key().key_size >= 2048 and cert.not_valid_before_utc.year == 2026)

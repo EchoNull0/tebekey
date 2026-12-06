@@ -1,4 +1,4 @@
-# Wicket
+# Tebekey
 
 A small, self-hosted identity provider: **OpenID Connect, SAML 2.0 and LDAP**
 from one binary, one SQLite file and no configuration beyond a data directory.
@@ -29,7 +29,7 @@ encrypted assertions, LDAP writes or TLS, multi-tenancy, a web admin UI
 
 ```sh
 cargo build --release
-B=target/release/wicket
+B=target/release/tebekey
 
 echo 'a long password' | $B user add alice --email alice@example.com --name "Alice"
 $B client add myapp --redirect https://myapp.example.com/callback          # confidential client, prints its secret once
@@ -46,7 +46,7 @@ members of the group `ldap-readers` may search everything, other users only see
 themselves), SAML (`$B saml sp add https://sp.example/metadata --acs https://sp.example/acs`,
 IdP metadata at `/saml/metadata`), TOTP (`$B user totp enable alice`), groups
 (`$B group add staff`, `$B group member add staff alice`).
-Run `wicket` without arguments for the full command list.
+Run `tebekey` without arguments for the full command list.
 
 ## Design notes
 
@@ -72,8 +72,8 @@ Run `wicket` without arguments for the full command list.
 
 ```sh
 cargo test                                   # 100+ tests incl. protocol fuzzing and upgrade fixtures
-python tools/interop.py target/debug/wicket /tmp/wicket-interop   # needs: authlib pyjwt requests ldap3 lxml cryptography signxml pyotp cbor2
-python tools/measure.py target/release/wicket /tmp/wicket-measure
+python tools/interop.py target/debug/tebekey /tmp/tebekey-interop   # needs: authlib pyjwt requests ldap3 lxml cryptography signxml pyotp cbor2
+python tools/measure.py target/release/tebekey /tmp/tebekey-measure
 ```
 
 `tools/interop.py` drives a real server with independent implementations

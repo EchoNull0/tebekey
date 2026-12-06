@@ -1,6 +1,6 @@
 # Security notes
 
-Wicket is not audited. Treat it as pre-release software. To report a
+Tebekey is not audited. Treat it as pre-release software. To report a
 vulnerability, write to company@tebek.net.
 
 ## What it is built to resist
@@ -21,9 +21,9 @@ vulnerability, write to company@tebek.net.
 ## Known limitations — read before deploying
 
 1. **Secrets are encrypted at rest only if you set a master key.** With
-   `wicket master-key generate` and `--master-key-file` (or `WICKET_MASTER_KEY`),
+   `tebekey master-key generate` and `--master-key-file` (or `TEBEKEY_MASTER_KEY`),
    signing keys (OIDC, SAML) and TOTP secrets are stored encrypted
-   (XChaCha20-Poly1305, bound to their row) and `wicket encrypt-secrets`
+   (XChaCha20-Poly1305, bound to their row) and `tebekey encrypt-secrets`
    converts existing ones; a database file or backup alone then reveals none of
    them. Keep the master key outside the data directory and its backups.
    Without a key they are in the clear. Password hashes, tokens and codes are

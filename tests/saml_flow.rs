@@ -1,10 +1,10 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use wicket::auth::hash_password;
-use wicket::oidc::*;
-use wicket::saml::*;
-use wicket::store::{Db, ServiceProvider};
-use wicket::util::*;
+use tebekey::auth::hash_password;
+use tebekey::oidc::*;
+use tebekey::saml::*;
+use tebekey::store::{Db, ServiceProvider};
+use tebekey::util::*;
 
 const ISS: &str = "https://id.example.test";
 const SP: &str = "https://sp.example.test/metadata";
