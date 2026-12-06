@@ -388,6 +388,27 @@ fn refresh_expires_and_is_bound_to_client() {
 }
 
 #[test]
+fn refresh_chain_has_an_absolute_maximum_age() {
+    let p = setup();
+    let mut rt = code_to_tokens(&p, "openid offline_access")["refresh_token"].as_str().unwrap().to_string();
+    // rotate every 20 days (each step within REFRESH_TTL) until the cap
+    let mut elapsed = 0;
+    loop {
+        p.advance_clock(20 * 24 * 3600);
+        elapsed += 20 * 24 * 3600;
+        let r = json(&refresh(&p, &rt, ""));
+        if elapsed < REFRESH_MAX_AGE {
+            rt = r["refresh_token"].as_str().unwrap_or_else(|| panic!("rotation failed at {elapsed}: {r}")).to_string();
+        } else {
+            assert_eq!(r["error"], "invalid_grant");
+            break;
+        }
+    }
+    // the chain is gone; the last token no longer works either
+    assert_eq!(json(&refresh(&p, &rt, ""))["error"], "invalid_grant");
+}
+
+#[test]
 fn groups_claim_by_scope() {
     let p = setup();
     p.db.create_group("admins", 0).unwrap();

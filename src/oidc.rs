@@ -15,6 +15,9 @@ pub const CODE_TTL: i64 = 60;
 pub const ACCESS_TTL: i64 = 3600;
 pub const SESSION_TTL: i64 = 8 * 3600;
 pub const REFRESH_TTL: i64 = 30 * 24 * 3600;
+/// A refresh chain never outlives the original login by more than this,
+/// however often it is rotated.
+pub const REFRESH_MAX_AGE: i64 = 90 * 24 * 3600;
 /// A new signing key is published in the JWKS this long before it signs.
 pub const KEY_PUBLISH_DELAY: i64 = 600;
 pub const MFA_TTL: i64 = 300;
@@ -625,9 +628,14 @@ impl Provider {
             "id_token": self.sign(&claims), "scope": scope,
         });
         if let Some(family) = refresh_family {
+            let expires = (now + REFRESH_TTL).min(auth_time.saturating_add(REFRESH_MAX_AGE));
+            if expires <= now {
+                let _ = self.db.revoke_refresh_family(&family);
+                return token_error(400, "invalid_grant", "the refresh chain reached its maximum age; sign in again");
+            }
             let rt = random_token();
             let row = RefreshToken { family, client_id: client.client_id.clone(), user_id: user.id.clone(), scope: scope.to_string(), auth_time };
-            if self.db.insert_refresh(&token_hash(&rt), &row, now + REFRESH_TTL).is_err() {
+            if self.db.insert_refresh(&token_hash(&rt), &row, expires).is_err() {
                 return token_error(500, "server_error", "storage error");
             }
             out["refresh_token"] = json!(rt);
