@@ -82,9 +82,10 @@ def one_mode(m):
         for f in ("protocols.xml", "security-policy.xml"):
             shutil.copy(os.path.join(etc, f), sp)
         for logger in ("shibd.logger", "native.logger"):
-            open(os.path.join(sp, logger), "w").write(
-                f"log4j.rootCategory=INFO, f\nlog4j.appender.f=FileAppender\nlog4j.appender.f.fileName={sp}/{logger}.log\n"
-                "log4j.appender.f.layout=PatternLayout\nlog4j.appender.f.layout.ConversionPattern=%d{%Y-%m-%d %H:%M:%S} %p %c %x: %m%n\n")
+            txt = open(os.path.join(etc, logger)).read()
+            txt = re.sub(r"/var/log/[\w/]*?/(?=[\w.-]+\.log)", sp + "/", txt)
+            txt = txt.replace("INFO", "DEBUG") if logger == "shibd.logger" else txt
+            open(os.path.join(sp, logger), "w").write(txt)
         open(os.path.join(sp, "attribute-map.xml"), "w").write(
             '<Attributes xmlns="urn:mace:shibboleth:2.0:attribute-map" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n'
             + "".join(f'  <Attribute name="{n}" id="{n}"/>\n' for n in ("uid", "mail", "groups", "displayName"))
@@ -182,7 +183,9 @@ ScriptAlias /secure/whoami {cgi}
         final = s.post(action, data=resp)
         body = final.text
         if "alice@example.test" not in body:
-            print(f"{m}: HTTP {final.status_code} {body[:400]}\n" + tail(f"{sp}/error.log") + tail(f"{sp}/native.logger.log") + tail(f"{sp}/shibd.logger.log"))
+            print(f"{m}: HTTP {final.status_code} {body[:400]}\n--- Session handler ---\n" + s.get(SP + "/Shibboleth.sso/Session").text[:1500]
+                  + "\n--- logs ---\n" + tail(f"{sp}/error.log", 1500) + tail(f"{sp}/native.log", 2500) + tail(f"{sp}/shibd.log", 4000) + tail(os.path.join(sp, "shibd.out"), 1500))
+            print("log files:", sorted(os.listdir(sp)))
         check(f"{m}: Shibboleth accepts the response and starts a session", "alice@example.test" in body, body[:300])
         check(f"{m}: REMOTE_USER is the e-mail address", "REMOTE_USER=alice@example.test" in body, body[:300])
         check(f"{m}: attributes arrive", "uid=alice" in body and "groups=staff" in body and "displayName=Alice A" in body, body[:600])
