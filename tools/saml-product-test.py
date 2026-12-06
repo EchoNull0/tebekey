@@ -60,8 +60,16 @@ try:
     # --- configure SimpleSAMLphp as a service provider of this IdP ---
     cfg = os.path.join(ssp, "config")
     os.makedirs(cfg, exist_ok=True)
-    shutil.copy(os.path.join(ssp, "config-templates", "config.php"), os.path.join(cfg, "config.php"))
-    shutil.copy(os.path.join(ssp, "config-templates", "authsources.php"), os.path.join(cfg, "authsources.php"))
+    def template(name):
+        for p in (os.path.join(ssp, "config-templates", name), os.path.join(cfg, name),
+                  os.path.join(cfg, name + ".dist"), os.path.join(ssp, "config", name + ".dist")):
+            if os.path.exists(p):
+                return p
+        raise SystemExit(f"no template for {name}; the install has: {sorted(os.listdir(ssp))} / {sorted(os.listdir(cfg))}")
+    for name in ("config.php", "authsources.php"):
+        src = template(name)
+        if os.path.abspath(src) != os.path.abspath(os.path.join(cfg, name)):
+            shutil.copy(src, os.path.join(cfg, name))
     with open(os.path.join(cfg, "config.php"), "a") as f:
         f.write(f"""
 $config['baseurlpath'] = '{SP}/';
