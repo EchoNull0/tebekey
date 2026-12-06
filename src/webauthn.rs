@@ -194,6 +194,14 @@ impl Provider {
 
     /// Verifies the assertion JSON a browser produced; returns the user.
     pub(crate) fn passkey_login(&self, assertion_json: &str) -> Option<User> {
+        let r = self.passkey_login_inner(assertion_json);
+        if r.is_none() {
+            self.audit("login.failed", "-", "passkey");
+        }
+        r
+    }
+
+    fn passkey_login_inner(&self, assertion_json: &str) -> Option<User> {
         let v: Value = serde_json::from_str(assertion_json).ok()?;
         let resp = v.get("response")?;
         let dec = |k: &str| b64_decode(str_of(resp, k));
@@ -218,6 +226,7 @@ impl Provider {
         }
         let user = self.db.user_by_id(&cred.user_id).ok().flatten().filter(|u| !u.disabled)?;
         self.db.passkey_used(cred_id, count, self.now()).ok()?;
+        self.audit("login.ok", &user.username, "passkey");
         Some(user)
     }
 
@@ -354,7 +363,10 @@ impl Provider {
         let name: String = str_of(&v, "name").chars().filter(|c| !c.is_control()).take(64).collect();
         let name = if name.trim().is_empty() { "Passkey".to_string() } else { name };
         match self.db.add_passkey(&b64(&reg.id), &user.id, &reg.public_key, reg.sign_count, &name, self.now()) {
-            Ok(()) => json_response(200, &json!({ "ok": true })),
+            Ok(()) => {
+                self.audit("passkey.added", &user.username, "");
+                json_response(200, &json!({ "ok": true }))
+            }
             Err(_) => json_error(409, "that passkey is already registered"),
         }
     }
@@ -366,7 +378,9 @@ impl Provider {
             Ok(u) => u,
             Err(_) => return error_page("The page expired or you are signed out. Go back and try again."),
         };
-        let _ = self.db.delete_passkey(&user.id, field("id"));
+        if self.db.delete_passkey(&user.id, field("id")).unwrap_or(false) {
+            self.audit("passkey.removed", &user.username, "");
+        }
         Response::redirect(303, "/account")
     }
 }

@@ -75,7 +75,12 @@ mod tests {
         let h = std::sync::Arc::new(hash_password("pw-for-parallel").unwrap());
         let threads: Vec<_> = (0..12).map(|_| { let h = h.clone(); std::thread::spawn(move || verify_password("pw-for-parallel", Some(&h))) }).collect();
         assert!(threads.into_iter().all(|t| t.join().unwrap()));
-        assert_eq!(*gate().running.lock().unwrap(), 0, "all permits returned");
+        // other tests in this process share the gate, so wait for it to drain
+        let start = std::time::Instant::now();
+        while *gate().running.lock().unwrap() != 0 {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "permits were not returned");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     #[test]

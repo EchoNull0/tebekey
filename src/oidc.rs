@@ -148,6 +148,14 @@ impl Provider {
         k.1.sign(claims)
     }
 
+    /// One line per security-relevant event on stderr (journald/launchd keep
+    /// it). Values are scrubbed so a hostile user name cannot forge log lines.
+    /// No passwords, codes or tokens are ever logged.
+    pub fn audit(&self, event: &str, who: &str, detail: &str) {
+        let clean = |s: &str| s.chars().map(|c| if c.is_control() || c == ' ' { '_' } else { c }).take(80).collect::<String>();
+        eprintln!("{} audit {} user={} {}", iso8601(self.now()), event, clean(who), clean(detail));
+    }
+
     pub fn now(&self) -> i64 {
         now() + self.offset.load(Ordering::Relaxed)
     }
@@ -396,8 +404,10 @@ impl Provider {
         let Ok(Some(secret)) = self.db.totp_secret(&user.id) else { return false };
         let ok = crate::totp::check(&secret, code, now).is_some_and(|step| self.db.use_totp_step(&user.id, step).unwrap_or(false));
         if ok {
+            self.audit("login.ok", &user.username, "password+totp");
             self.clear_failures(&user.username);
         } else {
+            self.audit("login.failed", &user.username, "totp");
             self.record_failure(&user.username, now);
         }
         ok
@@ -432,6 +442,7 @@ impl Provider {
         let username = username.to_lowercase(); // user names are stored lower-case
         let username = username.as_str();
         if self.locked_out(username, now) {
+            self.audit("login.locked", username, "");
             return Err(AuthFailure::Locked);
         }
         let user = self.db.user_by_name(username).ok().flatten();
@@ -439,12 +450,15 @@ impl Provider {
         match (ok, user.filter(|u| !u.disabled)) {
             (true, Some(u)) => {
                 if self.db.totp_secret(&u.id).ok().flatten().is_some() {
+                    self.audit("login.password_ok_code_needed", username, "");
                     return Err(AuthFailure::NeedsCode(u));
                 }
+                self.audit("login.ok", username, "password");
                 self.clear_failures(username);
                 Ok(u)
             }
             _ => {
+                self.audit("login.failed", username, "password");
                 self.record_failure(username, now);
                 Err(AuthFailure::Invalid)
             }
@@ -574,7 +588,10 @@ impl Provider {
             }
             Ok(RefreshLookup::Rejected(_)) => return token_error(400, "invalid_scope", "scope exceeds the original grant"),
             Ok(RefreshLookup::NotFound) => return invalid(),
-            Ok(RefreshLookup::Reused) => return token_error(400, "invalid_grant", "refresh token was already used; the session is revoked"),
+            Ok(RefreshLookup::Reused) => return {
+                self.audit("token.refresh_reuse_revoked", "-", &format!("client={}", client.client_id));
+                token_error(400, "invalid_grant", "refresh token was already used; the session is revoked")
+            },
             Err(_) => return token_error(500, "server_error", "storage error"),
         };
         let scope = requested.unwrap_or_else(|| t.scope.clone());
@@ -750,6 +767,9 @@ impl Provider {
         }
         if let Some(t) = session_tok {
             let _ = self.db.delete_session(&token_hash(&t));
+        }
+        if let Some(sess) = &session {
+            self.audit("logout", &sess.user_id, "");
         }
         done(Some(self.cookie("wk_session", "", 0)))
     }
