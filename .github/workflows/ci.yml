@@ -53,3 +53,19 @@ jobs:
           sudo apt-get install -y pkg-config libxml2-dev libxmlsec1-dev libssl-dev
           python -m pip install python3-saml requests lxml
           python tools/saml-sp-test.py target/release/tebekey "$RUNNER_TEMP/saml-sp"
+  saml-product:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --locked
+      - name: SimpleSAMLphp as a service provider
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y php-cli php-xml php-mbstring php-curl php-intl php-zip composer unzip
+          python -m pip install requests lxml
+          composer create-project simplesamlphp/simplesamlphp "$RUNNER_TEMP/ssp" --no-dev --no-interaction --prefer-dist
+          python tools/saml-product-test.py target/release/tebekey "$RUNNER_TEMP/saml-product" "$RUNNER_TEMP/ssp"
