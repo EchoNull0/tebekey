@@ -217,3 +217,21 @@ fn schema_v5_saml_key_moves_to_the_key_table() {
     db.add_passkey("c", "u1", &[4u8; 65], 0, "laptop", 5)
         .unwrap();
 }
+
+#[test]
+fn schema_v6_data_opens_and_gets_the_audit_log() {
+    let path = old_file("v6", include_str!("fixtures/v6.sql"));
+    let db = Db::open(&path).unwrap();
+    // both SAML keys survive, with their start times
+    let keys = db.saml_keys().unwrap();
+    assert_eq!(keys.len(), 2);
+    assert_eq!((keys[1].id, keys[1].active_from), (2, 9000));
+    // new in v7: the audit log
+    db.audit_add(10, "test.event", "alice", "detail").unwrap();
+    let (rows, total) = db.audit_page("", 10, 0).unwrap();
+    assert_eq!((total, rows.len()), (1, 1));
+    assert_eq!(rows[0].event, "test.event");
+    // and the admin queries work on the upgraded file
+    assert_eq!(db.counts(0).unwrap().users, 1);
+    assert_eq!(db.users_page("ali", 10, 0).unwrap().1, 1);
+}
