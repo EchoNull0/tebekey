@@ -1,0 +1,83 @@
+# Wicket
+
+A small, self-hosted identity provider: **OpenID Connect, SAML 2.0 and LDAP**
+from one binary, one SQLite file and no configuration beyond a data directory.
+
+> **Status: early development, not released.** Everything below is covered by
+> tests, but it has not been audited, has not been run in production, and has
+> not been certified by the OpenID Foundation. Read [SECURITY.md](SECURITY.md)
+> before putting it in front of real users.
+
+Copyright (c) TEBEKNET LLC. Licensed under AGPL-3.0-only (see `LICENSE`);
+commercial licences are available — company@tebek.net.
+
+## What it does
+
+| | |
+|---|---|
+| OpenID Connect | authorization code + PKCE (S256), refresh-token rotation with reuse detection, discovery, JWKS (RS256), userinfo, RP-initiated logout, `prompt`, `max_age`, RFC 9207 `iss` |
+| SAML 2.0 | IdP only: SP-initiated Web SSO (Redirect/POST in, POST out), signed assertion and/or response, metadata, SP metadata import |
+| LDAP v3 | read-only bind and search for apps that only speak LDAP; users, groups, `memberOf`; plain TCP (no TLS yet) |
+| Sign-in | password (argon2id), TOTP, passkeys (WebAuthn, ES256) |
+| Operations | online backup and verified restore, signing-key rotation, upgrade-tested schema migrations, audit log on stderr |
+
+Deliberately *not* included yet: IdP-initiated SAML, SAML single logout,
+encrypted assertions, LDAP writes or TLS, multi-tenancy, a web admin UI
+(administration is the CLI), social login / federation, SCIM.
+
+## Quick start
+
+```sh
+cargo build --release
+B=target/release/wicket
+
+echo 'a long password' | $B user add alice --email alice@example.com --name "Alice"
+$B client add myapp --redirect https://myapp.example.com/callback          # confidential client, prints its secret once
+$B client add spa   --redirect https://spa.example.com/cb --public         # public client: PKCE required
+
+$B serve --issuer https://id.example.com --listen 127.0.0.1:8080
+```
+
+Run it behind a TLS-terminating reverse proxy; the `--issuer` URL is the public
+address clients use. Discovery is at `/.well-known/openid-configuration`.
+
+Optional: LDAP (`--ldap-listen 127.0.0.1:3890 --ldap-base dc=example,dc=com`,
+members of the group `ldap-readers` may search everything, other users only see
+themselves), SAML (`$B saml sp add https://sp.example/metadata --acs https://sp.example/acs`,
+IdP metadata at `/saml/metadata`), TOTP (`$B user totp enable alice`), groups
+(`$B group add staff`, `$B group member add staff alice`).
+Run `wicket` without arguments for the full command list.
+
+## Design notes
+
+* **One file of state.** SQLite (WAL, `synchronous=FULL`). Tokens, codes and
+  sessions are stored only as SHA-256 hashes. Migrations are ordered and
+  transactional; `tests/fixtures/v*.sql` are frozen data files from every
+  earlier schema version and the tests prove each one still opens.
+* **Small attack surface for XML.** SAML responses are produced from templates
+  that are already in exclusive-canonical form, so there is no general XML
+  canonicalizer and no XML-signature *verification* of untrusted input.
+  Incoming AuthnRequests go through a strict parser (no DTDs, bounded size and
+  nodes, inflate limit).
+* **Authentication has one front door.** Web login, SAML, LDAP and the account
+  page all go through `Provider::authenticate`: same lockout, same timing for
+  unknown users, and an account with a second factor returns `NeedsCode`, so a
+  caller that does not know about it fails closed.
+* **Memory.** Password hashing is limited to four concurrent argon2 runs
+  (~19 MiB each). Measured on one machine with `tools/measure.py`: ~23 MiB peak
+  idle, ~25 MiB after 40 sequential logins, ~83 MiB with 16 clients logging in at
+  once. No comparison with other products has been made.
+
+## Testing
+
+```sh
+cargo test                                   # 100+ tests incl. protocol fuzzing and upgrade fixtures
+python tools/interop.py target/debug/wicket /tmp/wicket-interop   # needs: authlib pyjwt requests ldap3 lxml cryptography signxml pyotp cbor2
+python tools/measure.py target/release/wicket /tmp/wicket-measure
+```
+
+`tools/interop.py` drives a real server with independent implementations
+(authlib and PyJWT for OIDC, ldap3 for LDAP, lxml and signxml for SAML
+signatures, pyotp for TOTP, a cbor2/cryptography virtual authenticator for
+passkeys). This is **not** OpenID certification. Not yet tested against real
+SAML service-provider products or real browsers.
