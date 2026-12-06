@@ -86,6 +86,8 @@ $config['tempdir'] = '{work_abs}/ssp-tmp';
 $config['cachedir'] = '{work_abs}/ssp-cache';
 $config['datadir'] = '{work_abs}/ssp-data';
 $config['session.phpsession.savepath'] = '{work_abs}/ssp-sessions';
+$config['session.cookie.secure'] = false;  // the test talks plain http on loopback
+$config['session.cookie.samesite'] = 'Lax';
 """)
     with open(os.path.join(cfg, "authsources.php"), "a") as f:
         for m in MODES:
