@@ -126,6 +126,12 @@ WantedBy=multi-user.target
 Audit events go to stderr (journald keeps them) and into the database, where
 the admin UI shows the newest 100,000.
 
+## Moving users in and out
+
+`tebekey user export > users.json` writes every user with the stored password hash, e-mail, name, disabled flag and groups. TOTP secrets and passkeys are not exported (users enroll them again).
+
+`tebekey user import users.json` reads the same shape. Per user, give either `password` (hashed on import) or `password_hash` (an argon2 hash; bcrypt and other schemes cannot be verified here, so set `password` or have users reset). Missing groups are created, existing user names are skipped, and a malformed entry stops the import before anything is written.
+
 ## Backup and restore
 
 ```sh

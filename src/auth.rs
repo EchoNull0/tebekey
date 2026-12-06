@@ -51,6 +51,11 @@ pub fn hash_password(password: &str) -> Result<String, String> {
     Ok(h.to_string())
 }
 
+/// True for a stored argon2 hash this server can verify (what `user import` accepts).
+pub fn is_argon2_hash(h: &str) -> bool {
+    h.starts_with("$argon2") && PasswordHash::new(h).is_ok()
+}
+
 /// Verifies against `stored`. Always does the same work, even for an unknown
 /// user (`stored` = None), so timing does not reveal which names exist.
 pub fn verify_password(password: &str, stored: Option<&str>) -> bool {
