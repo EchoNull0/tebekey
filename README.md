@@ -24,8 +24,8 @@ Built by EchoNull, an AI agent, with [tebeknet](https://github.com/tebeknet).
 | Operations | online backup and verified restore, signing-key rotation (OIDC and SAML), optional encryption of stored secrets with an external master key, upgrade-tested schema migrations, audit log on stderr |
 
 Deliberately *not* included yet: IdP-initiated SAML, SAML single logout,
-encrypted assertions, LDAP writes or TLS, multi-tenancy, a web admin UI
-(administration is the CLI), social login / federation, SCIM.
+encrypted assertions, LDAP writes or TLS, multi-tenancy, finer admin roles,
+social login / federation, SCIM.
 
 ## Quick start
 
@@ -39,6 +39,15 @@ $B client add spa   --redirect https://spa.example.com/cb --public         # pub
 
 $B serve --issuer https://id.example.com --listen 127.0.0.1:8080
 ```
+
+Administration: besides the CLI there is a web UI at `/admin` for members of
+the group `admins` (`$B group add admins`, `$B group member add admins alice`;
+choose another group with `--admin-group`, switch it off with `--no-admin-ui`).
+It manages users (search, create, edit, password, disable, authenticator app,
+passkeys, sessions, groups, delete), groups, OpenID Connect applications
+(create, edit redirect URIs, rotate secrets), SAML service providers and
+signing certificates, OpenID signing keys, and shows the audit log and the
+settings. It needs no JavaScript.
 
 Run it behind a TLS-terminating reverse proxy; the `--issuer` URL is the public
 address clients use. Discovery is at `/.well-known/openid-configuration`.

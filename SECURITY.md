@@ -43,8 +43,21 @@ vulnerability, write to company@tebek.net.
    Only password failures are counted per address, not token-endpoint client
    secrets or passkey attempts. Failed logins log `ip=` in the audit line;
    other audit events do not.
-4. **Single administrator model.** Administration is the local CLI on the data
-   directory; there is no web admin and no role system.
+4. **One administrator role.** The CLI works on the data directory directly
+   (whoever can read it is an administrator). The web administration at
+   `/admin` is open to members of one group (`--admin-group`, default
+   `admins`; `--no-admin-ui` switches it off); there are no finer roles, so
+   an administrator can do everything, including changing other
+   administrators' passwords. It uses the ordinary sign-in (password plus
+   authenticator code, or a passkey) and the ordinary web session (8 hours by
+   default, no separate re-authentication for sensitive actions). Changes are
+   POSTs protected by a CSRF token and are written to the audit log with the
+   administrator's name. You cannot disable, delete or remove yourself from
+   the administrators' group in the UI. Put `/admin` behind a network
+   restriction in your reverse proxy if you can. The audit log is also kept in
+   the database (newest 100,000 events) so it is as trustworthy as the data
+   directory; ship the stderr copy elsewhere if you need a log an
+   administrator cannot edit.
 5. **Passkeys:** ES256 only, attestation `none` only, no attestation or
    authenticator allow-listing. Adding a passkey needs a session plus the
    password (not the TOTP code).
