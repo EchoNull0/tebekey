@@ -150,7 +150,10 @@ echo json_encode(['attributes' => $as->getAttributes(), 'nameid' => $nameid]);
             who = final.json()
         except Exception:
             who = {}
-            print(final.status_code, final.text[:800])
+            text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", re.sub(r"(?s)<(style|script).*?</\1>", "", final.text)))
+            print(f"ACS answered HTTP {final.status_code}: {text[:600]}")
+            print("--- php log (tail) ---")
+            print(open(os.path.join(work, "php.log")).read()[-2500:])
         check(f"{m}: SimpleSAMLphp accepts the response and starts a session", "attributes" in who, final.text[:300])
         attrs = who.get("attributes", {})
         check(f"{m}: NameID is the e-mail address", who.get("nameid") == "alice@example.test", who.get("nameid"))
