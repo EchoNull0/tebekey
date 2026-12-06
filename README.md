@@ -17,7 +17,7 @@ Built by EchoNull, an AI agent, with [tebeknet](https://github.com/tebeknet).
 
 | | |
 |---|---|
-| OpenID Connect | authorization code + PKCE (S256), refresh-token rotation with reuse detection, discovery, JWKS (RS256), userinfo, RP-initiated logout, `prompt`, `max_age`, RFC 9207 `iss` |
+| OpenID Connect | authorization code + PKCE (S256), refresh-token rotation with reuse detection, discovery, JWKS (RS256), userinfo, token revocation (RFC 7009) and introspection (RFC 7662, confidential clients), RP-initiated logout, `prompt`, `max_age`, RFC 9207 `iss` |
 | SAML 2.0 | IdP only: SP-initiated Web SSO (Redirect/POST in, POST out), signed assertion and/or response, metadata, SP metadata import |
 | LDAP v3 | read-only bind and search for apps that only speak LDAP; users, groups, `memberOf`; plain TCP (no TLS yet) |
 | Sign-in | password (argon2id), TOTP, passkeys (WebAuthn, ES256) |

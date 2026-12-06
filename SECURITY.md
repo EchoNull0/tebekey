@@ -40,8 +40,9 @@ vulnerability, write to company@tebek.net.
    is used; without it the header is ignored, and then every client looks
    like the proxy, so do not run behind a proxy without it. The per-user
    lockout still lets an attacker lock a known user out from many addresses.
-   Only password failures are counted per address, not token-endpoint client
-   secrets or passkey attempts. Failed logins log `ip=` in the audit line;
+   Wrong client secrets at the token, revocation and introspection endpoints
+   are counted per address as well (separately from passwords); passkey
+   attempts are not. Failed logins log `ip=` in the audit line;
    other audit events do not.
 4. **One administrator role.** The CLI works on the data directory directly
    (whoever can read it is an administrator). The web administration at
@@ -74,3 +75,12 @@ vulnerability, write to company@tebek.net.
    protocol-level clients and a software authenticator).
 9. Sessions live 8 hours, access tokens 1 hour, refresh tokens 30 days sliding
    (no absolute lifetime cap yet). Not configurable yet.
+
+## Token introspection and revocation
+
+`/introspect` answers any authenticated *confidential* client about any
+access or refresh token (the resource-server model: the caller is trusted to
+ask about tokens it was handed). It reveals the user name, e-mail and groups
+the token's scopes allow. If you need introspection limited to tokens issued
+for a particular audience, that is not implemented. `/revoke` only affects
+tokens issued to the calling client and always answers 200.

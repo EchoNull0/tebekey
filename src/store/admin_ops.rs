@@ -372,4 +372,80 @@ impl Db {
             passkeys: one("SELECT COUNT(*) FROM passkeys", &[])?,
         })
     }
+
+    // ---- token revocation and introspection (RFC 7009, RFC 7662) ----
+
+    /// An access token with its expiry, if it exists and has not expired.
+    pub fn access_token_expiry(&self, hash: &str, now: i64) -> Res<Option<(AccessToken, i64)>> {
+        self.c()
+            .query_row(
+                "SELECT client_id, user_id, scope, expires FROM access_tokens WHERE hash = ?1 AND expires > ?2",
+                params![hash, now],
+                |r| {
+                    Ok((
+                        AccessToken {
+                            client_id: r.get(0)?,
+                            user_id: r.get(1)?,
+                            scope: r.get(2)?,
+                        },
+                        r.get(3)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(e)
+    }
+
+    /// Deletes the access token if it was issued to `client_id`.
+    pub fn revoke_access_token(&self, hash: &str, client_id: &str) -> Res<bool> {
+        let n = self
+            .c()
+            .execute(
+                "DELETE FROM access_tokens WHERE hash = ?1 AND client_id = ?2",
+                params![hash, client_id],
+            )
+            .map_err(e)?;
+        Ok(n > 0)
+    }
+
+    /// A refresh token that is still usable: not yet rotated, not expired.
+    pub fn live_refresh(&self, hash: &str, now: i64) -> Res<Option<(RefreshToken, i64)>> {
+        self.c()
+            .query_row(
+                "SELECT family, client_id, user_id, scope, auth_time, expires FROM refresh_tokens WHERE hash = ?1 AND used = 0 AND expires > ?2",
+                params![hash, now],
+                |r| {
+                    Ok((
+                        RefreshToken {
+                            family: r.get(0)?,
+                            client_id: r.get(1)?,
+                            user_id: r.get(2)?,
+                            scope: r.get(3)?,
+                            auth_time: r.get(4)?,
+                        },
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(e)
+    }
+
+    /// Revokes the whole family of a refresh token issued to `client_id`
+    /// (used or not: presenting an old one must still end the session).
+    pub fn revoke_refresh_token(&self, hash: &str, client_id: &str) -> Res<bool> {
+        let c = self.c();
+        let fam: Option<String> = c
+            .query_row(
+                "SELECT family FROM refresh_tokens WHERE hash = ?1 AND client_id = ?2",
+                params![hash, client_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(e)?;
+        let Some(fam) = fam else { return Ok(false) };
+        c.execute("DELETE FROM refresh_tokens WHERE family = ?1", [fam])
+            .map_err(e)?;
+        Ok(true)
+    }
 }

@@ -885,3 +885,182 @@ fn key_rotation_publishes_first_then_signs() {
     p.advance_clock(KEY_PUBLISH_DELAY + 1);
     assert_eq!(kid_in(&code_to_tokens(&p, "openid")), new_kid);
 }
+
+// ---- revocation (RFC 7009) and introspection (RFC 7662) ----
+
+fn endpoint(path: &str, body: &str, basic: Option<&str>) -> Request {
+    let mut r = token_req(body, basic);
+    r.path = path.into();
+    r
+}
+
+#[test]
+fn introspection_reports_live_tokens_only() {
+    let p = setup();
+    let t = code_to_tokens(&p, "openid profile email offline_access");
+    let at = t["access_token"].as_str().unwrap();
+    let rt = t["refresh_token"].as_str().unwrap();
+    let ask = |tok: &str, basic: Option<&str>| {
+        p.handle(&endpoint("/introspect", &format!("token={tok}"), basic))
+    };
+    let a = json(&ask(at, Some("web:s3cret")));
+    assert_eq!(a["active"], true);
+    assert_eq!(a["client_id"], "web");
+    assert_eq!(a["username"], "alice");
+    assert_eq!(a["email"], "a@example.test");
+    assert_eq!(a["token_type"], "Bearer");
+    assert_eq!(a["iss"], ISS);
+    assert!(a["exp"].as_i64().unwrap() > 0);
+    let r = json(&ask(rt, Some("web:s3cret")));
+    assert_eq!(
+        (r["active"].clone(), r["token_type"].clone()),
+        (true.into(), "refresh_token".into())
+    );
+    // unknown, garbage
+    for junk in ["nope", "%00", "AAAA"] {
+        assert_eq!(
+            json(&ask(junk, Some("web:s3cret"))),
+            serde_json::json!({"active": false})
+        );
+    }
+    // clients must authenticate; public clients may not introspect
+    assert_eq!(ask(at, None).status, 401);
+    assert_eq!(ask(at, Some("web:wrong")).status, 401);
+    let public = p.handle(&endpoint(
+        "/introspect",
+        &format!("token={at}&client_id=spa"),
+        None,
+    ));
+    assert_eq!(public.status, 401);
+    // expired
+    p.advance_clock(ACCESS_TTL + 1);
+    assert_eq!(json(&ask(at, Some("web:s3cret")))["active"], false);
+    assert_eq!(json(&ask(rt, Some("web:s3cret")))["active"], true);
+    // a refreshed (used) token is no longer active
+    let fresh = json(&refresh(&p, rt, ""));
+    assert_eq!(json(&ask(rt, Some("web:s3cret")))["active"], false);
+    assert_eq!(
+        json(&ask(
+            fresh["refresh_token"].as_str().unwrap(),
+            Some("web:s3cret")
+        ))["active"],
+        true
+    );
+    // a disabled user's tokens stop being active at once
+    p.db.set_disabled("alice", true).unwrap();
+    assert_eq!(
+        json(&ask(
+            fresh["access_token"].as_str().unwrap(),
+            Some("web:s3cret")
+        ))["active"],
+        false
+    );
+    // no token parameter
+    assert_eq!(
+        p.handle(&endpoint("/introspect", "", Some("web:s3cret")))
+            .status,
+        400
+    );
+}
+
+#[test]
+fn revocation_ends_access_and_refresh_tokens_of_the_caller_only() {
+    let p = setup();
+    let t = code_to_tokens(&p, "openid offline_access");
+    let (at, rt) = (
+        t["access_token"].as_str().unwrap(),
+        t["refresh_token"].as_str().unwrap(),
+    );
+    let mut ui = get("/userinfo", "", None);
+    ui.authorization = Some(format!("Bearer {at}"));
+    assert_eq!(p.handle(&ui).status, 200);
+    // another client cannot revoke it (and learns nothing: still 200)
+    let other = p.handle(&endpoint(
+        "/revoke",
+        &format!("token={at}&client_id=spa"),
+        None,
+    ));
+    assert_eq!(other.status, 200);
+    assert_eq!(
+        p.handle(&ui).status,
+        200,
+        "a token of another client is untouched"
+    );
+    // the owner can; unauthenticated callers cannot
+    assert_eq!(
+        p.handle(&endpoint("/revoke", &format!("token={at}"), None))
+            .status,
+        401
+    );
+    assert_eq!(
+        p.handle(&endpoint(
+            "/revoke",
+            &format!("token={at}"),
+            Some("web:s3cret")
+        ))
+        .status,
+        200
+    );
+    assert_eq!(p.handle(&ui).status, 401);
+    // revoking a refresh token ends the whole chain
+    let r = json(&refresh(&p, rt, ""));
+    let rt2 = r["refresh_token"].as_str().unwrap().to_string();
+    assert_eq!(
+        p.handle(&endpoint(
+            "/revoke",
+            &format!("token={rt}"),
+            Some("web:s3cret")
+        ))
+        .status,
+        200
+    );
+    assert_eq!(
+        json(&refresh(&p, &rt2, ""))["error"],
+        "invalid_grant",
+        "the family is gone"
+    );
+    // revoking something unknown is not an error
+    assert_eq!(
+        p.handle(&endpoint(
+            "/revoke",
+            "token=never-issued",
+            Some("web:s3cret")
+        ))
+        .status,
+        200
+    );
+    assert_eq!(
+        p.handle(&endpoint("/revoke", "", Some("web:s3cret")))
+            .status,
+        400
+    );
+    // GET is not accepted
+    let mut g = endpoint("/revoke", "token=x", Some("web:s3cret"));
+    g.method = "GET".into();
+    assert_eq!(p.handle(&g).status, 404);
+}
+
+#[test]
+fn discovery_lists_the_new_endpoints() {
+    let p = setup();
+    let d = json(&p.handle(&get("/.well-known/openid-configuration", "", None)));
+    assert_eq!(d["revocation_endpoint"], format!("{ISS}/revoke"));
+    assert_eq!(d["introspection_endpoint"], format!("{ISS}/introspect"));
+}
+
+#[test]
+fn wrong_client_secrets_are_limited_per_address() {
+    let p = setup();
+    let from = |ip: &str, basic: &str| {
+        let mut r = endpoint("/introspect", "token=x", Some(basic));
+        r.client_ip = Some(ip.into());
+        p.handle(&r)
+    };
+    for _ in 0..IP_MAX_FAILURES {
+        assert_eq!(from("198.51.100.9", "web:wrong").status, 401);
+    }
+    // now even the right secret is refused from that address...
+    assert_eq!(from("198.51.100.9", "web:s3cret").status, 429);
+    // ...and not from another one
+    assert_eq!(from("203.0.113.1", "web:s3cret").status, 200);
+}

@@ -104,6 +104,22 @@ try:
     check("userinfo sub equals id_token sub", ui["sub"] == p["sub"])
     check("userinfo profile+email", ui["name"] == "Alice A" and ui["email"] == "alice@example.test")
 
+    # --- introspection and revocation, by authlib's client implementation ---
+    check("discovery advertises revocation and introspection", meta.get("revocation_endpoint") == ISS + "/revoke"
+          and meta.get("introspection_endpoint") == ISS + "/introspect")
+    rs = OAuth2Session("web", secret, token_endpoint_auth_method="client_secret_basic")
+    i = rs.introspect_token(meta["introspection_endpoint"], token=tok["access_token"], token_type_hint="access_token").json()
+    check("introspection: active access token", i["active"] is True and i["client_id"] == "web" and i["username"] == "alice")
+    i = rs.introspect_token(meta["introspection_endpoint"], token="not-a-token").json()
+    check("introspection: unknown token is inactive", i == {"active": False})
+    rv = OAuth2Session("web", secret, token_endpoint_auth_method="client_secret_basic")
+    rr = rv.revoke_token(meta["revocation_endpoint"], token=tok["access_token"], token_type_hint="access_token")
+    check("revocation answers 200", rr.status_code == 200)
+    ui2 = requests.get(meta["userinfo_endpoint"], headers={"Authorization": "Bearer " + tok["access_token"]})
+    check("revoked access token no longer works", ui2.status_code == 401)
+    i = rs.introspect_token(meta["introspection_endpoint"], token=tok["access_token"]).json()
+    check("introspection: revoked token is inactive", i == {"active": False})
+
     # --- refresh rotation and reuse ---
     t2 = c.refresh_token(meta["token_endpoint"], refresh_token=tok["refresh_token"])
     check("refresh returns new refresh token", t2["refresh_token"] != tok["refresh_token"])

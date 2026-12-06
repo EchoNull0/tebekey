@@ -277,6 +277,8 @@ impl Provider {
             ("GET", "/jwks.json") => self.jwks(),
             ("GET" | "POST", "/authorize") => self.authorize(req),
             ("POST", "/token") => self.token(req),
+            ("POST", "/revoke") => self.revoke(req),
+            ("POST", "/introspect") => self.introspect(req),
             ("GET" | "POST", "/logout") => self.logout(req),
             ("GET" | "POST", "/account") => self.account(req),
             (_, p) if p == "/admin" || p.starts_with("/admin/") => self.admin(req),
@@ -302,6 +304,10 @@ impl Provider {
                 "issuer": i,
                 "authorization_endpoint": format!("{i}/authorize"),
                 "token_endpoint": format!("{i}/token"),
+                "revocation_endpoint": format!("{i}/revoke"),
+                "introspection_endpoint": format!("{i}/introspect"),
+                "revocation_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
+                "introspection_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
                 "userinfo_endpoint": format!("{i}/userinfo"),
                 "jwks_uri": format!("{i}/jwks.json"),
                 "response_types_supported": ["code"],
@@ -804,6 +810,121 @@ impl Provider {
         }
     }
 
+    /// Parses the form shared by /revoke and /introspect and authenticates
+    /// the client. Errors are already responses.
+    fn token_endpoint_form<'a>(
+        &self,
+        req: &Request,
+        form: &'a [(String, String)],
+    ) -> Result<(Client, &'a str), Response> {
+        let is_form = req
+            .content_type
+            .as_deref()
+            .is_some_and(|c| c.starts_with("application/x-www-form-urlencoded"));
+        if !is_form {
+            return Err(token_error(
+                400,
+                "invalid_request",
+                "content-type must be application/x-www-form-urlencoded",
+            ));
+        }
+        let mut map: HashMap<&str, &str> = HashMap::new();
+        for (k, v) in form {
+            if map.insert(k, v).is_some() {
+                return Err(token_error(400, "invalid_request", "duplicate parameter"));
+            }
+        }
+        let client = self.authenticate_client(req, &map)?;
+        match map.get("token") {
+            Some(t) if !t.is_empty() => Ok((client, t)),
+            _ => Err(token_error(400, "invalid_request", "token is missing")),
+        }
+    }
+
+    /// RFC 7009. The answer is 200 whether or not the token existed, so it
+    /// cannot be used to probe for tokens. Only tokens issued to the calling
+    /// client can be revoked.
+    fn revoke(&self, req: &Request) -> Response {
+        let Some(form) = parse_form(&req.body) else {
+            return token_error(400, "invalid_request", "malformed body");
+        };
+        let (client, token) = match self.token_endpoint_form(req, &form) {
+            Ok(x) => x,
+            Err(r) => return r,
+        };
+        let hash = token_hash(token);
+        let a = self.db.revoke_access_token(&hash, &client.client_id);
+        let r = self.db.revoke_refresh_token(&hash, &client.client_id);
+        if a.is_err() && r.is_err() {
+            return token_error(500, "server_error", "storage error");
+        }
+        if a.unwrap_or(false) || r.unwrap_or(false) {
+            self.audit(
+                "token.revoked",
+                "-",
+                &format!("client={}", client.client_id),
+            );
+        }
+        Response::new(200, "application/json", "{}").with_header("pragma", "no-cache".into())
+    }
+
+    /// RFC 7662, for resource servers. Only confidential clients may ask
+    /// (a public client's "secret" would be nothing). Answers `active: false`
+    /// without detail for anything unknown, expired, revoked or belonging to
+    /// a disabled user.
+    fn introspect(&self, req: &Request) -> Response {
+        let Some(form) = parse_form(&req.body) else {
+            return token_error(400, "invalid_request", "malformed body");
+        };
+        let (client, token) = match self.token_endpoint_form(req, &form) {
+            Ok(x) => x,
+            Err(r) => return r,
+        };
+        if client.secret_hash.is_none() {
+            return token_error(
+                401,
+                "invalid_client",
+                "introspection needs a confidential client",
+            );
+        }
+        let (now, hash) = (self.now(), token_hash(token));
+        let inactive = || Response::json(200, &json!({ "active": false }));
+        let found = if let Ok(Some((t, exp))) = self.db.access_token_expiry(&hash, now) {
+            Some((t.client_id, t.user_id, t.scope, exp, "Bearer"))
+        } else if let Ok(Some((t, exp))) = self.db.live_refresh(&hash, now) {
+            Some((t.client_id, t.user_id, t.scope, exp, "refresh_token"))
+        } else {
+            None
+        };
+        let Some((client_id, user_id, scope, exp, kind)) = found else {
+            return inactive();
+        };
+        let Ok(Some(user)) = self
+            .db
+            .user_by_id(&user_id)
+            .map(|u| u.filter(|u| !u.disabled))
+        else {
+            return inactive();
+        };
+        let mut out = json!({
+            "active": true, "scope": scope, "client_id": client_id, "token_type": kind,
+            "exp": exp, "sub": user.id, "iss": self.issuer,
+        });
+        let scopes: Vec<&str> = scope.split(' ').collect();
+        if scopes.contains(&"profile") {
+            out["username"] = json!(user.username);
+        }
+        if scopes.contains(&"email")
+            && let Some(m) = &user.email
+        {
+            out["email"] = json!(m);
+        }
+        if scopes.contains(&"groups") {
+            out["groups"] = json!(self.db.groups_of(&user.id).unwrap_or_default());
+        }
+        Response::json(200, &out)
+    }
+
     fn grant_code(&self, client: &Client, map: &HashMap<&str, &str>) -> Response {
         let Some(code) = map.get("code") else {
             return token_error(400, "invalid_request", "code is missing");
@@ -997,18 +1118,37 @@ impl Provider {
             }
             r
         };
+        // Wrong client secrets are counted per address like wrong passwords.
+        let ip_key = req.client_ip.as_ref().map(|i| format!("cip:{i}"));
+        let now = self.now();
+        if let Some(k) = &ip_key
+            && self.limit_reached(k, now, IP_MAX_FAILURES)
+        {
+            self.audit("client.ip_limited", "-", k);
+            return Err(token_error(
+                429,
+                "invalid_request",
+                "too many failed attempts; try again later",
+            ));
+        }
+        let fail = |basic: bool| {
+            if let Some(k) = &ip_key {
+                self.record_failure(k, now);
+            }
+            invalid(basic)
+        };
         let mut presented: Option<(String, Option<String>)> = None;
         if let Some(auth) = &req.authorization {
             let Some(enc) = auth.strip_prefix("Basic ") else {
-                return Err(invalid(true));
+                return Err(fail(true));
             };
             let dec =
                 base64::Engine::decode(&base64::engine::general_purpose::STANDARD, enc.trim())
-                    .map_err(|_| invalid(true))?;
-            let dec = String::from_utf8(dec).map_err(|_| invalid(true))?;
-            let (id, secret) = dec.split_once(':').ok_or_else(|| invalid(true))?;
-            let id = percent_decode(id).ok_or_else(|| invalid(true))?;
-            let secret = percent_decode(secret).ok_or_else(|| invalid(true))?;
+                    .map_err(|_| fail(true))?;
+            let dec = String::from_utf8(dec).map_err(|_| fail(true))?;
+            let (id, secret) = dec.split_once(':').ok_or_else(|| fail(true))?;
+            let id = percent_decode(id).ok_or_else(|| fail(true))?;
+            let secret = percent_decode(secret).ok_or_else(|| fail(true))?;
             if map.contains_key("client_secret") {
                 return Err(token_error(
                     400,
@@ -1024,25 +1164,25 @@ impl Provider {
             ));
         }
         let Some((id, secret)) = presented else {
-            return Err(invalid(false));
+            return Err(fail(false));
         };
         if let Some(body_id) = map.get("client_id")
             && *body_id != id
         {
-            return Err(invalid(false));
+            return Err(fail(false));
         }
         let client = match self.db.client(&id) {
             Ok(Some(c)) => c,
             _ => {
                 // Same work for unknown clients as for wrong secrets.
                 let _ = ct_eq(token_hash(secret.as_deref().unwrap_or("")).as_bytes(), b"x");
-                return Err(invalid(req.authorization.is_some()));
+                return Err(fail(req.authorization.is_some()));
             }
         };
         match (&client.secret_hash, secret) {
             (None, None) => Ok(client),
             (Some(h), Some(s)) if ct_eq(token_hash(&s).as_bytes(), h.as_bytes()) => Ok(client),
-            _ => Err(invalid(req.authorization.is_some())),
+            _ => Err(fail(req.authorization.is_some())),
         }
     }
 
