@@ -117,7 +117,10 @@ echo json_encode(['attributes' => $as->getAttributes(), 'nameid' => $nameid]);
     # --- register each SSP source from its own metadata ---
     for m in MODES:
         r = requests.get(f"{SP}/module.php/saml/sp/metadata.php/sp-{m}")
-        assert r.status_code == 200 and b"EntityDescriptor" in r.content, (r.status_code, r.text[:500])
+        if not (r.status_code == 200 and b"EntityDescriptor" in r.content):
+            text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", re.sub(r"(?s)<(style|script).*?</\1>", "", r.text)))
+            log = open(os.path.join(work, "php.log")).read()[-3000:]
+            raise SystemExit(f"metadata for sp-{m}: HTTP {r.status_code}\n{text[:1500]}\n--- php log ---\n{log}")
         path = os.path.join(work, f"sp-{m}.xml")
         open(path, "w").write(r.text)
         run(["saml", "sp", "add", "--metadata", path, "--name", f"ssp-{m}", "--name-id", "email", "--sign", m])
