@@ -76,6 +76,11 @@ LogLevel info
 DefaultRuntimeDir {sp_dir}/run
 LoadModule mpm_prefork_module {mods}/mod_mpm_prefork.so
 LoadModule authz_core_module {mods}/mod_authz_core.so
+LoadModule authn_core_module {mods}/mod_authn_core.so
+LoadModule authz_user_module {mods}/mod_authz_user.so
+LoadModule authz_host_module {mods}/mod_authz_host.so
+LoadModule mime_module {mods}/mod_mime.so
+LoadModule env_module {mods}/mod_env.so
 LoadModule alias_module {mods}/mod_alias.so
 LoadModule cgi_module {mods}/mod_cgi.so
 LoadModule auth_mellon_module {mod}
