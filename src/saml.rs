@@ -307,7 +307,7 @@ impl Provider {
                     &token_hash(&token),
                     &user.id,
                     now,
-                    now + crate::oidc::SESSION_TTL,
+                    now + self.lifetimes.session,
                 )
                 .is_err()
             {
@@ -317,7 +317,7 @@ impl Provider {
                 .saml_respond(&sp, &authn, &acs, &user, now, relay_state.as_deref())
                 .with_header(
                     "set-cookie",
-                    self.cookie("wk_session", &token, crate::oidc::SESSION_TTL),
+                    self.cookie("wk_session", &token, self.lifetimes.session),
                 )
                 .with_header("set-cookie", self.cookie("wk_csrf", "", 0));
         }

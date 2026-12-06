@@ -15,6 +15,53 @@ pub const CODE_TTL: i64 = 60;
 pub const ACCESS_TTL: i64 = 3600;
 pub const SESSION_TTL: i64 = 8 * 3600;
 pub const REFRESH_TTL: i64 = 30 * 24 * 3600;
+/// Token and session lifetimes in seconds. The constants above are the
+/// defaults; `serve` can override them (`--access-ttl` and friends).
+#[derive(Debug, Clone, Copy)]
+pub struct Lifetimes {
+    pub access: i64,
+    pub session: i64,
+    pub refresh: i64,
+    pub refresh_max_age: i64,
+}
+
+impl Default for Lifetimes {
+    fn default() -> Self {
+        Lifetimes {
+            access: ACCESS_TTL,
+            session: SESSION_TTL,
+            refresh: REFRESH_TTL,
+            refresh_max_age: REFRESH_MAX_AGE,
+        }
+    }
+}
+
+impl Lifetimes {
+    /// Rejects values that would be useless or unsafe rather than clamping.
+    pub fn validate(&self) -> Result<(), String> {
+        const MIN: i64 = 60;
+        const DAY: i64 = 86_400;
+        let range = |name: &str, v: i64, max: i64| {
+            if (MIN..=max).contains(&v) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{name} must be between 1 minute and {} days",
+                    max / DAY
+                ))
+            }
+        };
+        range("--access-ttl", self.access, DAY)?;
+        range("--session-ttl", self.session, 90 * DAY)?;
+        range("--refresh-ttl", self.refresh, 365 * DAY)?;
+        range("--refresh-max-age", self.refresh_max_age, 3650 * DAY)?;
+        if self.refresh > self.refresh_max_age {
+            return Err("--refresh-ttl cannot exceed --refresh-max-age".into());
+        }
+        Ok(())
+    }
+}
+
 /// A refresh chain never outlives the original login by more than this,
 /// however often it is rotated.
 pub const REFRESH_MAX_AGE: i64 = 90 * 24 * 3600;
@@ -125,6 +172,7 @@ pub struct Provider {
     failures: Mutex<HashMap<String, (i64, u32)>>,
     /// Peers whose `X-Forwarded-For` is believed (reverse proxies).
     pub trusted_proxies: Vec<std::net::IpAddr>,
+    pub lifetimes: Lifetimes,
 }
 
 impl Provider {
@@ -143,6 +191,7 @@ impl Provider {
             offset: AtomicI64::new(0),
             failures: Mutex::new(HashMap::new()),
             trusted_proxies: Vec::new(),
+            lifetimes: Lifetimes::default(),
         };
         p.reload_keys()?;
         Ok(p)
@@ -439,7 +488,7 @@ impl Provider {
                 &token_hash(&session_token),
                 &user.id,
                 now,
-                now + SESSION_TTL,
+                now + self.lifetimes.session,
             )
             .is_err()
         {
@@ -448,7 +497,7 @@ impl Provider {
         issue(&user.id, now)
             .with_header(
                 "set-cookie",
-                self.cookie("wk_session", &session_token, SESSION_TTL),
+                self.cookie("wk_session", &session_token, self.lifetimes.session),
             )
             .with_header("set-cookie", self.cookie("wk_csrf", "", 0))
     }
@@ -872,7 +921,7 @@ impl Provider {
         };
         if self
             .db
-            .insert_access_token(&token_hash(&access), &at, now + ACCESS_TTL)
+            .insert_access_token(&token_hash(&access), &at, now + self.lifetimes.access)
             .is_err()
         {
             return token_error(500, "server_error", "storage error");
@@ -880,7 +929,7 @@ impl Provider {
         let at_hash = b64(&sha256(access.as_bytes())[..16]);
         let mut claims = json!({
             "iss": self.issuer, "sub": user.id, "aud": client.client_id,
-            "iat": now, "exp": now + ACCESS_TTL, "auth_time": auth_time, "at_hash": at_hash,
+            "iat": now, "exp": now + self.lifetimes.access, "auth_time": auth_time, "at_hash": at_hash,
         });
         if let Some(n) = nonce {
             claims["nonce"] = json!(n);
@@ -889,11 +938,12 @@ impl Provider {
             claims["groups"] = json!(self.db.groups_of(&user.id).unwrap_or_default());
         }
         let mut out = json!({
-            "access_token": access, "token_type": "Bearer", "expires_in": ACCESS_TTL,
+            "access_token": access, "token_type": "Bearer", "expires_in": self.lifetimes.access,
             "id_token": self.sign(&claims), "scope": scope,
         });
         if let Some(family) = refresh_family {
-            let expires = (now + REFRESH_TTL).min(auth_time.saturating_add(REFRESH_MAX_AGE));
+            let expires = (now + self.lifetimes.refresh)
+                .min(auth_time.saturating_add(self.lifetimes.refresh_max_age));
             if expires <= now {
                 let _ = self.db.revoke_refresh_family(&family);
                 return token_error(

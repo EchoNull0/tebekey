@@ -419,7 +419,7 @@ impl Provider {
                 &token_hash(&token),
                 &user.id,
                 now,
-                now + crate::oidc::SESSION_TTL,
+                now + self.lifetimes.session,
             )
             .is_err()
         {
@@ -428,7 +428,7 @@ impl Provider {
         Response::redirect(303, "/account")
             .with_header(
                 "set-cookie",
-                self.cookie("wk_session", &token, crate::oidc::SESSION_TTL),
+                self.cookie("wk_session", &token, self.lifetimes.session),
             )
             .with_header("set-cookie", self.cookie("wk_csrf", "", 0))
     }

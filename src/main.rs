@@ -7,7 +7,8 @@ use tebekey::util::*;
 use tebekey::{auth, server};
 
 const USAGE: &str = "usage:
-  tebekey serve --issuer URL [--data DIR] [--listen ADDR] [--trusted-proxies IP,IP] [--ldap-listen ADDR --ldap-base DN [--ldap-readers GROUP]]
+  tebekey serve --issuer URL [--data DIR] [--listen ADDR] [--trusted-proxies IP,IP]
+        [--access-ttl 1h] [--session-ttl 8h] [--refresh-ttl 30d] [--refresh-max-age 90d] [--ldap-listen ADDR --ldap-base DN [--ldap-readers GROUP]]
   tebekey user add USERNAME [--email E] [--name N]    (password is read from stdin)
   tebekey user passwd USERNAME      (new password from stdin; ends the user's sessions and tokens)
   tebekey user disable|enable USERNAME
@@ -25,6 +26,7 @@ const USAGE: &str = "usage:
   tebekey encrypt-secrets           (encrypts signing keys and TOTP secrets already stored in the clear; needs the master key)
   tebekey key rotate                (new signing key; published now, signs after 10 minutes)
 master key (optional, recommended): --master-key-file PATH (mode 600) or env TEBEKEY_MASTER_KEY, for every command
+token lifetimes (shown with their defaults): access 1h, web session 8h, refresh token 30d idle, refresh chain 90d from sign-in
 defaults: --data ./tebekey-data   --listen 127.0.0.1:8080   --ldap-readers ldap-readers
 LDAP is read-only and unencrypted: bind it to loopback or a trusted network only.";
 
@@ -143,6 +145,17 @@ fn main() {
                     })
                     .collect();
             }
+            for (opt, slot) in [
+                ("access-ttl", &mut provider.lifetimes.access),
+                ("session-ttl", &mut provider.lifetimes.session),
+                ("refresh-ttl", &mut provider.lifetimes.refresh),
+                ("refresh-max-age", &mut provider.lifetimes.refresh_max_age),
+            ] {
+                if let Some(v) = o.get(opt) {
+                    *slot = parse_duration(v).unwrap_or_else(|e| die(&format!("--{opt}: {e}")));
+                }
+            }
+            provider.lifetimes.validate().unwrap_or_else(|e| die(&e));
             let provider = Arc::new(provider);
             #[cfg(feature = "saml")]
             if !provider.db.list_sps().unwrap_or_default().is_empty() {

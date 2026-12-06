@@ -50,6 +50,14 @@ IdP metadata at `/saml/metadata`), TOTP (`$B user totp enable alice`), groups
 (`$B group add staff`, `$B group member add staff alice`).
 Run `tebekey` without arguments for the full command list.
 
+## Lifetimes
+
+Defaults: access token and ID token 1 hour, web session 8 hours, refresh token
+30 days idle, and a refresh chain ends 90 days after the sign-in however often
+it is rotated. Change them on `serve`: `--access-ttl 15m --session-ttl 12h
+--refresh-ttl 14d --refresh-max-age 60d` (units s, m, h, d; values outside
+sane ranges are refused at start).
+
 ## Design notes
 
 * **One file of state.** SQLite (WAL, `synchronous=FULL`). Tokens, codes and

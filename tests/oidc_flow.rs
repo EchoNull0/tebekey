@@ -630,6 +630,71 @@ fn refresh_chain_has_an_absolute_maximum_age() {
 }
 
 #[test]
+fn configured_lifetimes_are_used() {
+    let mut p = setup();
+    p.lifetimes = Lifetimes {
+        access: 120,
+        session: 3600,
+        refresh: 1000,
+        refresh_max_age: 2500,
+    };
+    p.lifetimes.validate().unwrap();
+    let t = code_to_tokens(&p, "openid offline_access");
+    assert_eq!(t["expires_in"], 120);
+    let claims: serde_json::Value = serde_json::from_slice(
+        &b64_decode(t["id_token"].as_str().unwrap().split('.').nth(1).unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        claims["exp"].as_i64().unwrap() - claims["iat"].as_i64().unwrap(),
+        120
+    );
+    // the access token really stops working after its configured life
+    let mut ui = get("/userinfo", "", None);
+    ui.authorization = Some(format!("Bearer {}", t["access_token"].as_str().unwrap()));
+    assert_eq!(p.handle(&ui).status, 200);
+    p.advance_clock(121);
+    assert_eq!(p.handle(&ui).status, 401);
+    // refresh: idle limit 1000, chain limit 2500 from sign-in
+    let mut rt = t["refresh_token"].as_str().unwrap().to_string();
+    for _ in 0..2 {
+        p.advance_clock(800);
+        let r = json(&refresh(&p, &rt, ""));
+        rt = r["refresh_token"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{r}"))
+            .to_string();
+    }
+    // 121 + 1600 = 1721 s since sign-in; 800 s more is past the 2500 s chain limit
+    p.advance_clock(800);
+    assert_eq!(json(&refresh(&p, &rt, ""))["error"], "invalid_grant");
+}
+
+#[test]
+fn nonsense_lifetimes_are_rejected() {
+    let ok = Lifetimes::default();
+    assert!(ok.validate().is_ok());
+    assert!(Lifetimes { access: 5, ..ok }.validate().is_err());
+    assert!(
+        Lifetimes {
+            access: 90_000,
+            ..ok
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        Lifetimes {
+            refresh: ok.refresh_max_age + 1,
+            ..ok
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(Lifetimes { session: 0, ..ok }.validate().is_err());
+}
+
+#[test]
 fn groups_claim_by_scope() {
     let p = setup();
     p.db.create_group("admins", 0).unwrap();
