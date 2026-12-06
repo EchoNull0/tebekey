@@ -9,6 +9,7 @@ description = "A small self-hosted identity provider (OIDC, LDAP, SAML)"
 [dependencies]
 argon2 = "0.6.0"
 base64 = "0.23.1"
+chacha20poly1305 = "0.11.0"
 getrandom = "0.4.3"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.0", features = ["http1", "server"] }

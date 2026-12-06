@@ -21,7 +21,10 @@ const USAGE: &str = "usage:
   wicket saml sp list              (the IdP metadata is served at <issuer>/saml/metadata)
   wicket backup FILE               (consistent copy, safe while the server runs; refuses to overwrite)
   wicket restore FILE [--force]    (stop the server first; checks the file; keeps the old data as wicket.db.before-restore)
+  wicket master-key generate       (prints a new key; keep it OUTSIDE the data directory and its backups)
+  wicket encrypt-secrets           (encrypts signing keys and TOTP secrets already stored in the clear; needs the master key)
   wicket key rotate                (new signing key; published now, signs after 10 minutes)
+master key (optional, recommended): --master-key-file PATH (mode 600) or env WICKET_MASTER_KEY, for every command
 defaults: --data ./wicket-data   --listen 127.0.0.1:8080   --ldap-readers ldap-readers
 LDAP is read-only and unencrypted: bind it to loopback or a trusted network only.";
 
@@ -66,10 +69,29 @@ impl Opts {
     }
 }
 
+fn master_key(o: &Opts) -> Option<wicket::vault::Vault> {
+    let text = match o.get("master-key-file") {
+        Some(f) => {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(f).unwrap_or_else(|e| die(&format!("cannot read {f}: {e}"))).permissions().mode();
+            if mode & 0o077 != 0 {
+                die(&format!("{f} is readable by other users (mode {:o}); run: chmod 600 {f}", mode & 0o777));
+            }
+            std::fs::read_to_string(f).unwrap_or_else(|e| die(&format!("cannot read {f}: {e}")))
+        }
+        None => std::env::var("WICKET_MASTER_KEY").ok()?,
+    };
+    Some(wicket::vault::Vault::from_encoded(&text).unwrap_or_else(|e| die(&e)))
+}
+
 fn open_db(o: &Opts) -> Db {
     let dir = PathBuf::from(o.get("data").unwrap_or("./wicket-data"));
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| die(&format!("cannot create {}: {e}", dir.display())));
-    Db::open(&dir.join("wicket.db")).unwrap_or_else(|e| die(&e))
+    let db = Db::open(&dir.join("wicket.db")).unwrap_or_else(|e| die(&e));
+    match master_key(o) {
+        Some(v) => db.with_vault(v),
+        None => db,
+    }
 }
 
 fn read_password() -> String {
@@ -160,7 +182,10 @@ fn main() {
                     let db = open_db(&o);
                     match action {
                         "enable" => {
-                            let secret = random_bytes::<20>();
+                            let mut secret = random_bytes::<20>();
+                            while secret.starts_with(wicket::vault::MARKER) {
+                                secret = random_bytes::<20>(); // never look like an encrypted value
+                            }
                             if !db.set_totp(user, &secret, now()).unwrap_or_else(|e| die(&e)) {
                                 die("no such user");
                             }
@@ -248,6 +273,18 @@ fn main() {
                 }
                 _ => die(USAGE),
             }
+        }
+        "master-key" if rest.first().map(String::as_str) == Some("generate") => {
+            println!("{}", wicket::vault::Vault::generate_encoded());
+            eprintln!("Store this key in a file with mode 600 outside the data directory, then run `wicket encrypt-secrets --master-key-file FILE` once.");
+        }
+        "encrypt-secrets" => {
+            let o = Opts::parse(rest, &[]);
+            if master_key(&o).is_none() {
+                die("give the master key with --master-key-file PATH or WICKET_MASTER_KEY");
+            }
+            let n = open_db(&o).encrypt_secrets().unwrap_or_else(|e| die(&e));
+            println!("{n} secret(s) encrypted; every later command needs the same master key");
         }
         "backup" => {
             let o = Opts::parse(rest, &[]);

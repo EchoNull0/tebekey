@@ -20,10 +20,15 @@ vulnerability, write to company@tebek.net.
 
 ## Known limitations — read before deploying
 
-1. **Secrets are not encrypted at rest.** Signing keys (OIDC, SAML) and TOTP
-   secrets are in the SQLite file in the clear. Protect the data directory and
-   its backups like a private key. (Planned: wrap them with a key from outside
-   the database.)
+1. **Secrets are encrypted at rest only if you set a master key.** With
+   `wicket master-key generate` and `--master-key-file` (or `WICKET_MASTER_KEY`),
+   signing keys (OIDC, SAML) and TOTP secrets are stored encrypted
+   (XChaCha20-Poly1305, bound to their row) and `wicket encrypt-secrets`
+   converts existing ones; a database file or backup alone then reveals none of
+   them. Keep the master key outside the data directory and its backups.
+   Without a key they are in the clear. Password hashes, tokens and codes are
+   hashed (not encrypted) in both cases. The key lives in process memory, so
+   root on the host can still read everything.
 2. **No TLS in the process.** Use a reverse proxy for HTTPS (cookies are marked
    `Secure` when the issuer URL is https). LDAP is plain TCP: bind it to
    loopback or a trusted network, never the internet.

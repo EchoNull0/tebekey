@@ -19,7 +19,7 @@ commercial licences are available — company@tebek.net.
 | SAML 2.0 | IdP only: SP-initiated Web SSO (Redirect/POST in, POST out), signed assertion and/or response, metadata, SP metadata import |
 | LDAP v3 | read-only bind and search for apps that only speak LDAP; users, groups, `memberOf`; plain TCP (no TLS yet) |
 | Sign-in | password (argon2id), TOTP, passkeys (WebAuthn, ES256) |
-| Operations | online backup and verified restore, signing-key rotation, upgrade-tested schema migrations, audit log on stderr |
+| Operations | online backup and verified restore, signing-key rotation, optional encryption of stored secrets with an external master key, upgrade-tested schema migrations, audit log on stderr |
 
 Deliberately *not* included yet: IdP-initiated SAML, SAML single logout,
 encrypted assertions, LDAP writes or TLS, multi-tenancy, a web admin UI

@@ -1,6 +1,7 @@
 pub mod ber;
 pub mod jwt;
 pub mod util;
+pub mod vault;
 pub mod store;
 pub mod auth;
 pub mod totp;

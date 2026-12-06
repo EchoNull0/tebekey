@@ -51,6 +51,7 @@ pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
 pub struct Db {
     conn: Mutex<Connection>,
+    vault: Option<crate::vault::Vault>,
 }
 
 #[derive(Debug, Clone)]
@@ -177,7 +178,53 @@ impl Db {
             tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [i as i64 + 1]).map_err(e)?;
             tx.commit().map_err(e)?;
         }
-        Ok(Db { conn: Mutex::new(conn) })
+        Ok(Db { conn: Mutex::new(conn), vault: None })
+    }
+
+    /// Secrets (signing keys, TOTP secrets) written from now on are encrypted
+    /// with this key; encrypted ones can be read.
+    pub fn with_vault(mut self, vault: crate::vault::Vault) -> Db {
+        self.vault = Some(vault);
+        self
+    }
+
+    fn seal(&self, aad: &str, plain: &[u8]) -> Vec<u8> {
+        crate::vault::seal_opt(self.vault.as_ref(), aad, plain)
+    }
+
+    fn open_secret(&self, aad: &str, stored: &[u8]) -> Res<Vec<u8>> {
+        crate::vault::open_opt(self.vault.as_ref(), aad, stored)
+    }
+
+    /// Encrypts every secret still stored in the clear. Safe to repeat.
+    /// Returns how many values were converted.
+    pub fn encrypt_secrets(&self) -> Res<usize> {
+        let v = self.vault.as_ref().ok_or("no master key given")?;
+        let mut c = self.c();
+        let tx = c.transaction().map_err(e)?;
+        let mut n = 0;
+        let jobs: [(&str, &str, &str, &str); 3] = [
+            ("signing_keys", "der", "kid", "signing_keys:der:"),
+            ("saml_signing", "der", "id", "saml_signing:der:"),
+            ("user_totp", "secret", "user_id", "user_totp:secret:"),
+        ];
+        for (table, col, idcol, prefix) in jobs {
+            let rows: Vec<(String, Vec<u8>)> = {
+                let mut st = tx.prepare(&format!("SELECT CAST({idcol} AS TEXT), {col} FROM {table}")).map_err(e)?;
+                let it = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
+                it.collect::<Result<_, _>>().map_err(e)?
+            };
+            for (id, val) in rows {
+                if crate::vault::is_sealed(&val) {
+                    continue;
+                }
+                let sealed = v.seal(&format!("{prefix}{id}"), &val);
+                tx.execute(&format!("UPDATE {table} SET {col} = ?1 WHERE CAST({idcol} AS TEXT) = ?2"), params![sealed, id]).map_err(e)?;
+                n += 1;
+            }
+        }
+        tx.commit().map_err(e)?;
+        Ok(n)
     }
 
     fn c(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -187,7 +234,7 @@ impl Db {
     // signing keys: newest active key signs, all keys are published.
     pub fn insert_key(&self, kid: &str, der: &[u8], now: i64) -> Res<()> {
         self.c()
-            .execute("INSERT INTO signing_keys (kid, der, created, active) VALUES (?1, ?2, ?3, 1)", params![kid, der, now])
+            .execute("INSERT INTO signing_keys (kid, der, created, active) VALUES (?1, ?2, ?3, 1)", params![kid, self.seal(&format!("signing_keys:der:{kid}"), der), now])
             .map_err(e)?;
         Ok(())
     }
@@ -196,8 +243,9 @@ impl Db {
     pub fn keys(&self) -> Res<Vec<(String, Vec<u8>, i64)>> {
         let c = self.c();
         let mut st = c.prepare("SELECT kid, der, created FROM signing_keys ORDER BY created DESC, rowid DESC").map_err(e)?;
-        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(e)?;
-        rows.collect::<Result<_, _>>().map_err(e)
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, i64>(2)?))).map_err(e)?;
+        let raw: Vec<(String, Vec<u8>, i64)> = rows.collect::<Result<_, _>>().map_err(e)?;
+        raw.into_iter().map(|(kid, der, created)| Ok((kid.clone(), self.open_secret(&format!("signing_keys:der:{kid}"), &der)?, created))).collect()
     }
 
     pub fn create_user(&self, id: &str, username: &str, password_hash: &str, email: Option<&str>, name: Option<&str>, now: i64) -> Res<()> {
@@ -485,14 +533,16 @@ impl Db {
     }
 
     pub fn saml_key(&self) -> Res<Option<(Vec<u8>, Vec<u8>)>> {
-        self.c().query_row("SELECT der, cert FROM saml_signing WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(e)
+        let row: Option<(Vec<u8>, Vec<u8>)> = self.c().query_row("SELECT der, cert FROM saml_signing WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(e)?;
+        row.map(|(der, cert)| Ok((self.open_secret("saml_signing:der:1", &der)?, cert))).transpose()
     }
 
     /// Stores the key unless one is already there; returns whichever is stored.
     pub fn set_saml_key(&self, der: &[u8], cert: &[u8], now: i64) -> Res<(Vec<u8>, Vec<u8>)> {
         let c = self.c();
-        c.execute("INSERT OR IGNORE INTO saml_signing (id, der, cert, created) VALUES (1, ?1, ?2, ?3)", params![der, cert, now]).map_err(e)?;
-        c.query_row("SELECT der, cert FROM saml_signing WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)
+        c.execute("INSERT OR IGNORE INTO saml_signing (id, der, cert, created) VALUES (1, ?1, ?2, ?3)", params![self.seal("saml_signing:der:1", der), cert, now]).map_err(e)?;
+        let (stored, cert): (Vec<u8>, Vec<u8>) = c.query_row("SELECT der, cert FROM saml_signing WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
+        Ok((self.open_secret("saml_signing:der:1", &stored)?, cert))
     }
 
     pub fn create_sp(&self, sp: &ServiceProvider, now: i64) -> Res<()> {
@@ -537,11 +587,15 @@ impl Db {
 
     /// Enables TOTP for a user (replacing any earlier secret). False if no such user.
     pub fn set_totp(&self, username: &str, secret: &[u8], now: i64) -> Res<bool> {
-        let n = self
-            .c()
-            .execute("INSERT OR REPLACE INTO user_totp (user_id, secret, last_step, created) SELECT id, ?1, 0, ?2 FROM users WHERE username = ?3", params![secret, now, username])
+        let id: Option<String> = self.c().query_row("SELECT id FROM users WHERE username = ?1", [username], |r| r.get(0)).optional().map_err(e)?;
+        let Some(id) = id else { return Ok(false) };
+        self.c()
+            .execute(
+                "INSERT OR REPLACE INTO user_totp (user_id, secret, last_step, created) VALUES (?1, ?2, 0, ?3)",
+                params![id, self.seal(&format!("user_totp:secret:{id}"), secret), now],
+            )
             .map_err(e)?;
-        Ok(n > 0)
+        Ok(true)
     }
 
     pub fn remove_totp(&self, username: &str) -> Res<bool> {
@@ -550,7 +604,8 @@ impl Db {
     }
 
     pub fn totp_secret(&self, user_id: &str) -> Res<Option<Vec<u8>>> {
-        self.c().query_row("SELECT secret FROM user_totp WHERE user_id = ?1", [user_id], |r| r.get(0)).optional().map_err(e)
+        let raw: Option<Vec<u8>> = self.c().query_row("SELECT secret FROM user_totp WHERE user_id = ?1", [user_id], |r| r.get(0)).optional().map_err(e)?;
+        raw.map(|v| self.open_secret(&format!("user_totp:secret:{user_id}"), &v)).transpose()
     }
 
     /// Records that `step` was used; false if that step (or a later one) was already used: a replay.
