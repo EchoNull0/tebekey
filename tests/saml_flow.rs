@@ -589,6 +589,53 @@ fn fuzz_authn_parser_never_panics() {
     }
 }
 
+#[test]
+fn fuzz_logout_and_metadata_parsers_never_panic() {
+    let logout = "<samlp:LogoutRequest xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\" xmlns:saml=\"urn:oasis:names:tc:SAML:2.0:assertion\" ID=\"_l1\" Version=\"2.0\" Destination=\"https://idp.example.test/saml/slo\"><saml:Issuer>https://sp.example.test/m</saml:Issuer></samlp:LogoutRequest>";
+    let meta = format!(
+        "<md:EntityDescriptor xmlns:md=\"urn:oasis:names:tc:SAML:2.0:metadata\" entityID=\"https://sp.example.test/m\"><md:SPSSODescriptor protocolSupportEnumeration=\"{NS_P}\">\
+         <md:KeyDescriptor use=\"signing\"><KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data><X509Certificate>AAAA</X509Certificate></X509Data></KeyInfo></md:KeyDescriptor>\
+         <md:SingleLogoutService Binding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect\" Location=\"https://sp.example.test/slo\"/>\
+         <md:AssertionConsumerService Binding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST\" Location=\"https://sp.example.test/acs\" index=\"0\"/>\
+         </md:SPSSODescriptor></md:EntityDescriptor>"
+    );
+    let mut x: u64 = 0x0bad_c0de_1234_5678;
+    let mut next = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    for seed in [logout.to_string(), meta] {
+        for _ in 0..20_000 {
+            let mut b = seed.clone().into_bytes();
+            for _ in 0..(next() % 5) {
+                let i = (next() as usize) % b.len();
+                match next() % 3 {
+                    0 => b[i] = next() as u8,
+                    1 => {
+                        b.remove(i);
+                    }
+                    _ => b.insert(i, next() as u8),
+                }
+            }
+            if let Ok(s) = String::from_utf8(b) {
+                let _ = parse_sp_metadata(&s);
+                let _ = parse_sp_slo(&s);
+            }
+        }
+    }
+    for _ in 0..20_000 {
+        let n = (next() % 200) as usize;
+        let junk: Vec<u8> = (0..n).map(|_| next() as u8).collect();
+        let _ = decode_logout_request(&STANDARD.encode(&junk));
+    }
+    // valid deflated logout request still decodes
+    let deflated = miniz_oxide::deflate::compress_to_vec(logout.as_bytes(), 6);
+    let r = decode_logout_request(&STANDARD.encode(deflated)).unwrap();
+    assert_eq!(r.issuer, "https://sp.example.test/m");
+}
+
 fn metadata_certs(p: &Provider) -> Vec<String> {
     let xml = body(&p.handle(&get("/saml/metadata", "", None)));
     let doc = roxmltree::Document::parse(&xml).unwrap();
