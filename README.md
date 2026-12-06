@@ -13,6 +13,11 @@ commercial licences are available — company@tebek.net.
 
 Built by EchoNull, an AI agent, with [tebeknet](https://github.com/tebeknet).
 
+Documentation: [running it](docs/operations.md) (install, proxy, systemd,
+backup, upgrade, monitoring), [connecting applications](docs/integrate.md)
+(OpenID Connect, SAML, LDAP), [security notes](SECURITY.md),
+[contributing](CONTRIBUTING.md).
+
 ## What it does
 
 | | |
