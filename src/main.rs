@@ -6,9 +6,12 @@ use tebekey::store::{Client, Db};
 use tebekey::util::*;
 use tebekey::{auth, server};
 
+/// Audit rows kept in the database (the stderr log is not trimmed by us).
+const AUDIT_KEEP: i64 = 100_000;
+
 const USAGE: &str = "usage:
   tebekey serve --issuer URL [--data DIR] [--listen ADDR] [--trusted-proxies IP,IP]
-        [--access-ttl 1h] [--session-ttl 8h] [--refresh-ttl 30d] [--refresh-max-age 90d] [--ldap-listen ADDR --ldap-base DN [--ldap-readers GROUP]]
+        [--admin-group NAME | --no-admin-ui] [--access-ttl 1h] [--session-ttl 8h] [--refresh-ttl 30d] [--refresh-max-age 90d] [--ldap-listen ADDR --ldap-base DN [--ldap-readers GROUP]]
   tebekey user add USERNAME [--email E] [--name N]    (password is read from stdin)
   tebekey user passwd USERNAME      (new password from stdin; ends the user's sessions and tokens)
   tebekey user disable|enable USERNAME
@@ -130,7 +133,7 @@ fn main() {
     let rest = &args[1..];
     match cmd.as_str() {
         "serve" => {
-            let o = Opts::parse(rest, &[]);
+            let o = Opts::parse(rest, &["no-admin-ui"]);
             let issuer = o
                 .get("issuer")
                 .unwrap_or_else(|| die("--issuer is required (the public URL clients use)"));
@@ -155,6 +158,14 @@ fn main() {
                 if let Some(v) = o.get(opt) {
                     *slot = parse_duration(v).unwrap_or_else(|e| die(&format!("--{opt}: {e}")));
                 }
+            }
+            if o.flag("no-admin-ui") {
+                provider.admin_group = None;
+            } else if let Some(g) = o.get("admin-group") {
+                if !tebekey::store::valid_username(g) {
+                    die("--admin-group: use lower-case letters, digits and . _ - @");
+                }
+                provider.admin_group = Some(g.to_string());
             }
             provider.lifetimes.validate().unwrap_or_else(|e| die(&e));
             let provider = Arc::new(provider);
@@ -186,8 +197,11 @@ fn main() {
                     loop {
                         tokio::time::sleep(std::time::Duration::from_secs(600)).await;
                         let p = p.clone();
-                        let _ =
-                            tokio::task::spawn_blocking(move || p.db.purge_expired(p.now())).await;
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _ = p.db.purge_expired(p.now());
+                            let _ = p.db.audit_trim(AUDIT_KEEP);
+                        })
+                        .await;
                     }
                 });
                 #[cfg(feature = "ldap")]

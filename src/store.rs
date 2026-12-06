@@ -50,7 +50,14 @@ const MIGRATIONS: &[&str] = &[
                              created INTEGER NOT NULL, active_from INTEGER NOT NULL);
      INSERT INTO saml_keys (id, der, cert, created, active_from) SELECT id, der, cert, created, created FROM saml_signing;
      DROP TABLE saml_signing;",
+    // 7: audit log kept in the database (the admin UI reads it)
+    "CREATE TABLE audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, event TEXT NOT NULL,
+                             who TEXT NOT NULL, detail TEXT NOT NULL);
+     CREATE INDEX audit_ts ON audit_log (ts);",
 ];
+
+mod admin_ops;
+pub use admin_ops::{AuditEntry, UserCounts};
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -219,6 +226,10 @@ impl Db {
         self
     }
 
+    pub fn has_vault(&self) -> bool {
+        self.vault.is_some()
+    }
+
     fn seal(&self, aad: &str, plain: &[u8]) -> Vec<u8> {
         crate::vault::seal_opt(self.vault.as_ref(), aad, plain)
     }
@@ -266,7 +277,7 @@ impl Db {
         Ok(n)
     }
 
-    fn c(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn c(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|p| p.into_inner())
     }
 

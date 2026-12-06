@@ -1,3 +1,4 @@
+pub mod admin;
 pub mod auth;
 pub mod ber;
 pub mod cbor;

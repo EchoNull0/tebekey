@@ -26,6 +26,7 @@ def run(args, stdin=None):
 
 
 run(["user", "add", "alice", "--name", "Alice A"], "correct horse\n")
+run(["group", "add", "admins"]); run(["group", "member", "add", "admins", "alice"])
 run(["client", "add", "spa", "--redirect", CB, "--public"])
 server = subprocess.Popen([binary, "serve", "--data", work, "--issuer", ISS, "--listen", f"127.0.0.1:{PORT}"],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -105,6 +106,32 @@ try:
         ctx.clear_cookies()
         page.goto(ISS + "/account")
         check("signed-out account page asks for sign-in", page.query_selector("input[name=password]") is not None)
+
+        # 4. the administration, used like a person would: sign in, create a user, find them, delete them
+        ctx.clear_cookies()
+        page.goto(ISS + "/admin")
+        page.fill("input[name=username]", "alice")
+        page.fill("input[name=password]", "correct horse")
+        page.click("button[type=submit]")
+        page.wait_for_selector("nav")
+        check("admin overview shows after sign-in", page.inner_text("h1") == "Overview")
+        page.click("nav >> text=Users")
+        page.fill("form[action='/admin/users/create'] input[name=username]", "newuser")
+        page.fill("form[action='/admin/users/create'] input[name=password]", "a long enough password")
+        page.click("form[action='/admin/users/create'] button")
+        page.wait_for_selector("h1:has-text('User newuser')")
+        check("created user opens on their page", True)
+        page.click("nav >> text=Users")
+        page.fill("input[name=q]", "newu")
+        page.click("form.row button")
+        check("search finds the new user", page.query_selector("table >> text=newuser") is not None)
+        page.click("table >> text=newuser")
+        page.fill("input[name=confirm]", "newuser")
+        page.click("button:has-text('Delete the account for good')")
+        page.wait_for_selector("p.ok")
+        check("user deleted with a confirmation", "deleted" in page.inner_text("p.ok"))
+        page.click("nav >> text=Audit log")
+        check("audit log lists the admin actions", "admin.user.create" in page.inner_text("table"))
         browser.close()
 finally:
     cb_server.shutdown()

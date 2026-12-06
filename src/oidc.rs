@@ -132,6 +132,11 @@ impl Response {
 
     /// Adds a header; for single-valued headers other than set-cookie the
     /// new value replaces any existing one.
+    pub(crate) fn with_status(mut self, status: u16) -> Response {
+        self.status = status;
+        self
+    }
+
     pub(crate) fn with_header(mut self, k: &str, v: String) -> Response {
         if k != "set-cookie" {
             self.headers.retain(|(n, _)| n != k);
@@ -173,6 +178,8 @@ pub struct Provider {
     /// Peers whose `X-Forwarded-For` is believed (reverse proxies).
     pub trusted_proxies: Vec<std::net::IpAddr>,
     pub lifetimes: Lifetimes,
+    /// Members of this group may use /admin. None switches the UI off.
+    pub admin_group: Option<String>,
 }
 
 impl Provider {
@@ -192,6 +199,7 @@ impl Provider {
             failures: Mutex::new(HashMap::new()),
             trusted_proxies: Vec::new(),
             lifetimes: Lifetimes::default(),
+            admin_group: Some("admins".into()),
         };
         p.reload_keys()?;
         Ok(p)
@@ -237,13 +245,17 @@ impl Provider {
                 .take(80)
                 .collect::<String>()
         };
+        let (who, detail) = (clean(who), clean(detail));
         eprintln!(
             "{} audit {} user={} {}",
             iso8601(self.now()),
             event,
-            clean(who),
-            clean(detail)
+            who,
+            detail
         );
+        // the admin UI reads the same events from the database; a failed
+        // write must never break a login
+        let _ = self.db.audit_add(self.now(), event, &who, &detail);
     }
 
     pub fn now(&self) -> i64 {
@@ -267,6 +279,7 @@ impl Provider {
             ("POST", "/token") => self.token(req),
             ("GET" | "POST", "/logout") => self.logout(req),
             ("GET" | "POST", "/account") => self.account(req),
+            (_, p) if p == "/admin" || p.starts_with("/admin/") => self.admin(req),
             ("POST", "/account/passkey/begin") => self.passkey_register_begin(req),
             ("POST", "/account/passkey/finish") => self.passkey_register_finish(req),
             ("POST", "/account/passkey/delete") => self.passkey_delete(req),
