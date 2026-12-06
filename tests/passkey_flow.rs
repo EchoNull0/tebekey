@@ -72,6 +72,7 @@ fn cbor_map(pairs: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<u8> {
 
 struct Authenticator {
     key: SigningKey,
+    rsa: Option<tebekey::jwt::SigningKeyPair>,
     id: Vec<u8>,
     counter: u32,
 }
@@ -82,12 +83,30 @@ impl Authenticator {
         bytes[0] = 1;
         Authenticator {
             key: SigningKey::from_slice(&bytes).unwrap(),
+            rsa: None,
             id: vec![seed; 16],
             counter: 0,
         }
     }
 
+    /// An authenticator whose credential is RS256.
+    fn new_rsa(seed: u8) -> Self {
+        let mut a = Self::new(seed);
+        a.rsa = Some(tebekey::jwt::SigningKeyPair::generate("rsa".into()));
+        a
+    }
+
     fn cose_key(&self) -> Vec<u8> {
+        if let Some(k) = &self.rsa {
+            let jwk = k.jwk();
+            let part = |n: &str| b64_decode(jwk[n].as_str().unwrap()).unwrap();
+            return cbor_map(vec![
+                (cbor_int(1), cbor_int(3)),
+                (cbor_int(3), cbor_int(-257)),
+                (cbor_int(-1), cbor_bytes(&part("n"))),
+                (cbor_int(-2), cbor_bytes(&part("e"))),
+            ]);
+        }
         let point = self.key.verifying_key().to_sec1_point(false);
         cbor_map(vec![
             (cbor_int(1), cbor_int(2)),
@@ -146,9 +165,15 @@ impl Authenticator {
         let cd = Self::client_data("webauthn.get", challenge, origin);
         let mut msg = ad.clone();
         msg.extend_from_slice(&sha256(&cd));
-        let sig: Signature = signer.unwrap_or(&self.key).sign(&msg);
+        let sig_bytes = match &self.rsa {
+            Some(k) => k.sign_bytes(&msg),
+            None => {
+                let sig: Signature = signer.unwrap_or(&self.key).sign(&msg);
+                sig.to_der().as_bytes().to_vec()
+            }
+        };
         json!({ "id": b64(&self.id), "type": "public-key", "response": {
-            "clientDataJSON": b64(&cd), "authenticatorData": b64(&ad), "signature": b64(sig.to_der().as_bytes()), "userHandle": b64(b"id-alice") } })
+            "clientDataJSON": b64(&cd), "authenticatorData": b64(&ad), "signature": b64(&sig_bytes), "userHandle": b64(b"id-alice") } })
     }
 
     fn assert(&mut self, challenge: &str) -> Value {
@@ -706,4 +731,80 @@ fn parsers_survive_garbage() {
     }
     // sanity: the unmodified registration verifies
     assert!(tebekey::webauthn::verify_registration(RP, ISS, "ch", &cd, &att).is_ok());
+}
+
+#[test]
+fn rs256_passkey_registers_and_signs_in() {
+    let p = setup();
+    let mut auth = Authenticator::new_rsa(9);
+    let a = account(&p, &password_login(&p, "alice", "correct horse"));
+    let opts = jbody(&begin(&p, &a, "correct horse"));
+    let algs: Vec<i64> = opts["publicKey"]["pubKeyCredParams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["alg"].as_i64().unwrap())
+        .collect();
+    assert_eq!(algs, vec![-7, -257]);
+    register_passkey(&p, &a, &auth);
+    let stored = p.db.passkeys_of("id-alice").unwrap();
+    assert_eq!(stored.len(), 1);
+    // a good assertion signs in
+    let r = passkey_signin(&p, &auth.assert(&login_challenge(&p)));
+    assert_eq!(r.status, 303, "{}", body(&r));
+    // a signature from another RSA key, or a tampered one, does not
+    let other = tebekey::jwt::SigningKeyPair::generate("other".into());
+    let mut forged = auth.assert(&login_challenge(&p));
+    let ad = b64_decode(forged["response"]["authenticatorData"].as_str().unwrap()).unwrap();
+    let cd = b64_decode(forged["response"]["clientDataJSON"].as_str().unwrap()).unwrap();
+    let mut msg = ad;
+    msg.extend_from_slice(&sha256(&cd));
+    forged["response"]["signature"] = json!(b64(&other.sign_bytes(&msg)));
+    assert_eq!(passkey_signin(&p, &forged).status, 200);
+    let mut bad = auth.assert(&login_challenge(&p));
+    let mut sig = b64_decode(bad["response"]["signature"].as_str().unwrap()).unwrap();
+    sig[10] ^= 1;
+    bad["response"]["signature"] = json!(b64(&sig));
+    assert_eq!(passkey_signin(&p, &bad).status, 200);
+    // an ES256 passkey still works next to it
+    let mut es = Authenticator::new(3);
+    register_passkey(&p, &a, &es);
+    assert_eq!(
+        passkey_signin(&p, &es.assert(&login_challenge(&p))).status,
+        303
+    );
+}
+
+#[test]
+fn rsa_key_requirements() {
+    let p = setup();
+    let a = account(&p, &password_login(&p, "alice", "correct horse"));
+    // a 1024-bit-sized modulus and an odd exponent are refused
+    for (n, e) in [
+        (vec![0xC3u8; 128], vec![1u8, 0, 1]),
+        (vec![0xC3u8; 256], vec![3u8]),
+    ] {
+        let key = cbor_map(vec![
+            (cbor_int(1), cbor_int(3)),
+            (cbor_int(3), cbor_int(-257)),
+            (cbor_int(-1), cbor_bytes(&n)),
+            (cbor_int(-2), cbor_bytes(&e)),
+        ]);
+        let ch = challenge_of(&begin(&p, &a, "correct horse"));
+        let mut ad = sha256(RP.as_bytes()).to_vec();
+        ad.push(0x45);
+        ad.extend_from_slice(&0u32.to_be_bytes());
+        ad.extend_from_slice(&[0u8; 16]);
+        ad.extend_from_slice(&16u16.to_be_bytes());
+        ad.extend_from_slice(&[5u8; 16]);
+        ad.extend(key);
+        let att = cbor_map(vec![
+            (cbor_text("fmt"), cbor_text("none")),
+            (cbor_text("attStmt"), cbor_map(vec![])),
+            (cbor_text("authData"), cbor_bytes(&ad)),
+        ]);
+        let cd = Authenticator::client_data("webauthn.create", &ch, ISS);
+        assert_eq!(finish(&p, &a, "weak", &cd, &att).status, 400);
+    }
+    assert!(p.db.passkeys_of("id-alice").unwrap().is_empty());
 }

@@ -61,7 +61,7 @@ vulnerability, write to company@tebek.net.
    the database (newest 100,000 events) so it is as trustworthy as the data
    directory; ship the stderr copy elsewhere if you need a log an
    administrator cannot edit.
-5. **Passkeys:** ES256 only, attestation `none` only, no attestation or
+5. **Passkeys:** ES256 and RS256 (2048-4096 bit, exponent 65537) only, attestation `none` only, no attestation or
    authenticator allow-listing. Adding a passkey needs a session plus the
    password (not the TOTP code).
 6. **SAML:** unsigned AuthnRequests are accepted (the response only ever goes

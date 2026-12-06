@@ -1,6 +1,6 @@
 //! WebAuthn (passkeys): registration and authentication ceremonies.
 //!
-//! Scope: ES256 (P-256) credentials, attestation "none", user verification
+//! Scope: ES256 (P-256) and RS256 credentials, attestation "none", user verification
 //! required, discoverable credentials. A passkey sign-in counts as a full
 //! multi-factor login (possession + user verification), so it replaces the
 //! password and the TOTP code.
@@ -93,24 +93,83 @@ pub fn parse_auth_data(b: &[u8]) -> Result<AuthData, String> {
     Ok(a)
 }
 
-/// COSE_Key (ES256, P-256) -> SEC1 uncompressed point.
-pub fn cose_to_sec1(k: &Cbor) -> Result<Vec<u8>, String> {
+/// COSE_Key -> the form stored in the database: ES256 (P-256) as a SEC1 uncompressed
+/// point (65 bytes, starts with 0x04), RS256 as a DER SubjectPublicKeyInfo (starts with 0x30).
+pub fn cose_to_public_key(k: &Cbor) -> Result<Vec<u8>, String> {
     let int = |n: i64| k.get_int(n).and_then(Cbor::as_int);
-    if int(1) != Some(2) || int(3) != Some(-7) || int(-1) != Some(1) {
-        return Err("only ES256 (P-256) credentials are supported".into());
+    match (int(1), int(3)) {
+        (Some(2), Some(-7)) if int(-1) == Some(1) => {
+            let coord = |n: i64| {
+                k.get_int(n)
+                    .and_then(Cbor::as_bytes)
+                    .filter(|b| b.len() == 32)
+                    .ok_or("malformed public key coordinates")
+            };
+            let mut sec1 = vec![0x04];
+            sec1.extend_from_slice(coord(-2)?);
+            sec1.extend_from_slice(coord(-3)?);
+            VerifyingKey::from_sec1_bytes(&sec1)
+                .map_err(|_| "the public key is not on the curve".to_string())?;
+            Ok(sec1)
+        }
+        (Some(3), Some(-257)) => {
+            let n = k
+                .get_int(-1)
+                .and_then(Cbor::as_bytes)
+                .filter(|b| (256..=512).contains(&b.len()) && b[0] != 0)
+                .ok_or("RSA keys must have a 2048 to 4096 bit modulus")?;
+            let e = k
+                .get_int(-2)
+                .and_then(Cbor::as_bytes)
+                .filter(|e| *e == [0x01, 0x00, 0x01])
+                .ok_or("only the public exponent 65537 is supported")?;
+            let spki = rsa_spki(n, e);
+            // must parse as a real key before it is stored
+            use rsa::pkcs8::DecodePublicKey;
+            rsa::PublicKey::from_public_key_der(&spki)
+                .map_err(|_| "the public key is not a valid RSA key".to_string())?;
+            Ok(spki)
+        }
+        _ => Err("only ES256 (P-256) and RS256 credentials are supported".into()),
     }
-    let coord = |n: i64| {
-        k.get_int(n)
-            .and_then(Cbor::as_bytes)
-            .filter(|b| b.len() == 32)
-            .ok_or("malformed public key coordinates")
-    };
-    let mut sec1 = vec![0x04];
-    sec1.extend_from_slice(coord(-2)?);
-    sec1.extend_from_slice(coord(-3)?);
-    VerifyingKey::from_sec1_bytes(&sec1)
-        .map_err(|_| "the public key is not on the curve".to_string())?;
-    Ok(sec1)
+}
+
+fn der(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    match body.len() {
+        n if n < 0x80 => out.push(n as u8),
+        n if n < 0x100 => out.extend([0x81, n as u8]),
+        n => out.extend([0x82, (n >> 8) as u8, n as u8]),
+    }
+    out.extend_from_slice(body);
+    out
+}
+
+fn der_uint(v: &[u8]) -> Vec<u8> {
+    let mut body = Vec::new();
+    if v[0] & 0x80 != 0 {
+        body.push(0);
+    }
+    body.extend_from_slice(v);
+    der(0x02, &body)
+}
+
+fn rsa_spki(n: &[u8], e: &[u8]) -> Vec<u8> {
+    let alg = der(
+        0x30,
+        &[
+            der(
+                0x06,
+                &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01],
+            ),
+            vec![0x05, 0x00],
+        ]
+        .concat(),
+    );
+    let key = der(0x30, &[der_uint(n), der_uint(e)].concat());
+    let mut bits = vec![0u8];
+    bits.extend(key);
+    der(0x30, &[alg, der(0x03, &bits)].concat())
 }
 
 fn check_common(
@@ -170,7 +229,7 @@ pub fn verify_registration(
     let (id, key) = ad.credential.ok_or("no credential in the response")?;
     Ok(NewCredential {
         id,
-        public_key: cose_to_sec1(&key)?,
+        public_key: cose_to_public_key(&key)?,
         sign_count: ad.sign_count,
     })
 }
@@ -188,13 +247,19 @@ pub fn verify_assertion(
     let cd = parse_client_data(client_data_json)?;
     let ad = parse_auth_data(authenticator_data)?;
     check_common(rp_id, origin, challenge, &cd, "webauthn.get", &ad)?;
-    let vk = VerifyingKey::from_sec1_bytes(public_key)
-        .map_err(|_| "stored key is invalid".to_string())?;
-    let sig = Signature::from_der(signature).map_err(|_| "malformed signature".to_string())?;
     let mut msg = authenticator_data.to_vec();
     msg.extend_from_slice(&sha256(client_data_json));
-    vk.verify(&msg, &sig)
-        .map_err(|_| "signature does not verify".to_string())?;
+    if public_key.first() == Some(&0x30) {
+        if !crate::jwt::verify_rsa_sha256(public_key, &msg, signature) {
+            return Err("signature does not verify".into());
+        }
+    } else {
+        let vk = VerifyingKey::from_sec1_bytes(public_key)
+            .map_err(|_| "stored key is invalid".to_string())?;
+        let sig = Signature::from_der(signature).map_err(|_| "malformed signature".to_string())?;
+        vk.verify(&msg, &sig)
+            .map_err(|_| "signature does not verify".to_string())?;
+    }
     Ok(ad.sign_count)
 }
 
@@ -541,7 +606,7 @@ impl Provider {
                 "rp": { "id": self.rp_id(), "name": "Tebekey" },
                 "user": { "id": b64(user.id.as_bytes()), "name": user.username, "displayName": user.name.clone().unwrap_or(user.username.clone()) },
                 "challenge": challenge,
-                "pubKeyCredParams": [{ "type": "public-key", "alg": -7 }],
+                "pubKeyCredParams": [{ "type": "public-key", "alg": -7 }, { "type": "public-key", "alg": -257 }],
                 "timeout": 60000, "attestation": "none",
                 "authenticatorSelection": { "residentKey": "required", "requireResidentKey": true, "userVerification": "required" },
                 "excludeCredentials": existing.iter().map(|k| json!({ "type": "public-key", "id": k.id })).collect::<Vec<_>>(),
