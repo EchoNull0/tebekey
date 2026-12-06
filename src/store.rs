@@ -99,6 +99,14 @@ pub struct AccessToken {
     pub scope: String,
 }
 
+pub fn valid_username(n: &str) -> bool {
+    let b = n.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-' | b'@'))
+}
+
 type Res<T> = Result<T, String>;
 
 fn e(err: rusqlite::Error) -> String {
@@ -157,6 +165,9 @@ impl Db {
     }
 
     pub fn create_user(&self, id: &str, username: &str, password_hash: &str, email: Option<&str>, name: Option<&str>, now: i64) -> Res<()> {
+        if !valid_username(username) {
+            return Err("user names are 1-64 characters: lower-case letters, digits, . _ - @ (starting with a letter or digit)".into());
+        }
         self.c()
             .execute(
                 "INSERT INTO users (id, username, password_hash, email, name, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",

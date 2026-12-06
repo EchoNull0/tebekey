@@ -7,7 +7,7 @@ use wicket::util::*;
 use wicket::{auth, server};
 
 const USAGE: &str = "usage:
-  wicket serve --issuer URL [--data DIR] [--listen ADDR]
+  wicket serve --issuer URL [--data DIR] [--listen ADDR] [--ldap-listen ADDR --ldap-base DN [--ldap-readers GROUP]]
   wicket user add USERNAME [--email E] [--name N]    (password is read from stdin)
   wicket user passwd USERNAME      (new password from stdin; ends the user's sessions and tokens)
   wicket user disable|enable USERNAME
@@ -17,7 +17,8 @@ const USAGE: &str = "usage:
   wicket client add ID --redirect URI [--redirect URI...] [--post-logout URI...] [--name N] [--public]
   wicket client list
   wicket key rotate                (new signing key; published now, signs after 10 minutes)
-defaults: --data ./wicket-data   --listen 127.0.0.1:8080";
+defaults: --data ./wicket-data   --listen 127.0.0.1:8080   --ldap-readers ldap-readers
+LDAP is read-only and unencrypted: bind it to loopback or a trusted network only.";
 
 fn die(msg: &str) -> ! {
     eprintln!("wicket: {msg}");
@@ -123,6 +124,14 @@ fn main() {
                         let _ = tokio::task::spawn_blocking(move || p.db.purge_expired(p.now())).await;
                     }
                 });
+                #[cfg(feature = "ldap")]
+                if let Some(laddr) = o.get("ldap-listen") {
+                    let base = o.get("ldap-base").unwrap_or_else(|| die("--ldap-listen needs --ldap-base (example: dc=example,dc=com)"));
+                    let dir = Arc::new(wicket::ldap::Directory::new(base, o.get("ldap-readers").unwrap_or("ldap-readers")).unwrap_or_else(|e| die(&e)));
+                    let ll = tokio::net::TcpListener::bind(laddr).await.unwrap_or_else(|e| die(&format!("cannot listen on {laddr}: {e}")));
+                    eprintln!("wicket: LDAP (read-only) on {laddr}, base {base}");
+                    tokio::spawn(wicket::ldap::serve(ll, provider.clone(), dir));
+                }
                 server::serve(l, provider).await;
             });
         }

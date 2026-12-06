@@ -329,6 +329,8 @@ impl Provider {
     /// lockout, same timing for unknown users, disabled users never pass.
     pub fn authenticate(&self, username: &str, password: &str) -> Result<crate::store::User, AuthFailure> {
         let now = self.now();
+        let username = username.to_lowercase(); // user names are stored lower-case
+        let username = username.as_str();
         if self.locked_out(username, now) {
             return Err(AuthFailure::Locked);
         }

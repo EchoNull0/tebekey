@@ -6,3 +6,5 @@ pub mod oidc;
 pub mod server;
 #[cfg(feature = "ldap")]
 pub mod ber;
+#[cfg(feature = "ldap")]
+pub mod ldap;
