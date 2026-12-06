@@ -69,7 +69,7 @@ try:
         page.fill("#passkey-name", "virtual")
         page.fill("#passkey-password", "correct horse")
         page.click("#passkey-register")
-        page.wait_for_function("document.body.innerText.includes('virtual')", timeout=15000)
+        page.wait_for_selector("li:has-text('virtual')", timeout=15000)  # no string eval: the page's CSP forbids it
         check("passkey registered and listed", True)
 
         # 2. drop the session cookies: only the passkey can sign in now
