@@ -13,7 +13,7 @@
 
 use crate::ber::{concat, enc_int, octets, tlv};
 use crate::jwt::SigningKeyPair;
-use crate::oidc::{Provider, Request, Response, cookie_value, error_page, login_form};
+use crate::oidc::{LoginStep, Provider, Request, Response, code_form, cookie_value, error_page, login_form};
 use crate::store::{ServiceProvider, User};
 use crate::util::*;
 use base64::Engine;
@@ -197,7 +197,7 @@ impl Provider {
             },
         };
         let now = self.now();
-        let posted_login = req.method == "POST" && get(&form, "username").is_some();
+        let posted_login = req.method == "POST" && (get(&form, "username").is_some() || get(&form, "mfa_token").is_some());
 
         if posted_login {
             let csrf_cookie = cookie_value(req.cookie.as_deref(), "wk_csrf").unwrap_or_default();
@@ -209,10 +209,12 @@ impl Provider {
             let hidden: Vec<(&str, &str)> = hidden_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
             let new_csrf = random_token();
             let retry = |msg: &str| login_form("/saml/sso", &hidden, &sp.name, &new_csrf, Some(msg)).with_header("set-cookie", self.cookie("wk_csrf", &new_csrf, 600));
-            let user = match self.authenticate(&get(&form, "username").unwrap_or_default(), &get(&form, "password").unwrap_or_default()) {
-                Ok(u) => u,
-                Err(crate::oidc::AuthFailure::Locked) => return retry("Too many failed attempts. Try again in a few minutes."),
-                Err(crate::oidc::AuthFailure::Invalid) => return retry("Wrong username or password."),
+            let user = match self.process_login(&|n| get(&form, n).unwrap_or_default()) {
+                LoginStep::Done(u) => u,
+                LoginStep::Retry(m) => return retry(&m),
+                LoginStep::NeedCode { token, msg } => {
+                    return code_form("/saml/sso", &hidden, &sp.name, &new_csrf, &token, msg.as_deref()).with_header("set-cookie", self.cookie("wk_csrf", &new_csrf, 600));
+                }
             };
             let token = random_token();
             if self.db.insert_session(&token_hash(&token), &user.id, now, now + crate::oidc::SESSION_TTL).is_err() {

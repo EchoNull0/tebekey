@@ -11,6 +11,7 @@ const USAGE: &str = "usage:
   wicket user add USERNAME [--email E] [--name N]    (password is read from stdin)
   wicket user passwd USERNAME      (new password from stdin; ends the user's sessions and tokens)
   wicket user disable|enable USERNAME
+  wicket user totp enable|disable USERNAME   (enable prints the secret and otpauth:// URI once; LDAP then needs password+code)
   wicket user list
   wicket group add NAME
   wicket group member add|remove GROUP USERNAME
@@ -152,6 +153,29 @@ fn main() {
                         die("no such user");
                     }
                     println!("user {} {}d", need(), sub);
+                }
+                "totp" => {
+                    let action = o.positional.first().map(String::as_str).unwrap_or_else(|| die(USAGE));
+                    let user = o.positional.get(1).unwrap_or_else(|| die(USAGE));
+                    let db = open_db(&o);
+                    match action {
+                        "enable" => {
+                            let secret = random_bytes::<20>();
+                            if !db.set_totp(user, &secret, now()).unwrap_or_else(|e| die(&e)) {
+                                die("no such user");
+                            }
+                            println!("TOTP enabled for {user}. Add it to an authenticator app now; the secret is not shown again.");
+                            println!("secret: {}", wicket::totp::base32(&secret));
+                            println!("uri:    {}", wicket::totp::otpauth_uri("Wicket", user, &secret));
+                        }
+                        "disable" => {
+                            if !db.remove_totp(user).unwrap_or_else(|e| die(&e)) {
+                                die("TOTP was not enabled for that user");
+                            }
+                            println!("TOTP disabled for {user}");
+                        }
+                        _ => die(USAGE),
+                    }
                 }
                 "list" => {
                     for u in open_db(&o).list_users().unwrap_or_else(|e| die(&e)) {

@@ -35,6 +35,10 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE saml_signing (id INTEGER PRIMARY KEY CHECK (id = 1), der BLOB NOT NULL, cert BLOB NOT NULL, created INTEGER NOT NULL);
      CREATE TABLE service_providers (entity_id TEXT PRIMARY KEY, name TEXT NOT NULL, acs_urls TEXT NOT NULL,
                                      name_id TEXT NOT NULL, sign TEXT NOT NULL, created INTEGER NOT NULL);",
+    // 4
+    "CREATE TABLE user_totp (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, secret BLOB NOT NULL,
+                            last_step INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
+     CREATE TABLE mfa_pending (hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);",
 ];
 
 pub struct Db {
@@ -340,7 +344,7 @@ impl Db {
 
     /// Ends every session and token of a user.
     fn revoke_user_inner(c: &Connection, username: &str) -> Res<()> {
-        for t in ["sessions", "access_tokens", "refresh_tokens"] {
+        for t in ["sessions", "access_tokens", "refresh_tokens", "mfa_pending"] {
             c.execute(&format!("DELETE FROM {t} WHERE user_id = (SELECT id FROM users WHERE username = ?1)"), [username]).map_err(e)?;
         }
         Ok(())
@@ -512,6 +516,65 @@ impl Db {
         rows.collect::<Result<_, _>>().map_err(e)
     }
 
+    // ---- second factor (TOTP) ----
+
+    /// Enables TOTP for a user (replacing any earlier secret). False if no such user.
+    pub fn set_totp(&self, username: &str, secret: &[u8], now: i64) -> Res<bool> {
+        let n = self
+            .c()
+            .execute("INSERT OR REPLACE INTO user_totp (user_id, secret, last_step, created) SELECT id, ?1, 0, ?2 FROM users WHERE username = ?3", params![secret, now, username])
+            .map_err(e)?;
+        Ok(n > 0)
+    }
+
+    pub fn remove_totp(&self, username: &str) -> Res<bool> {
+        let n = self.c().execute("DELETE FROM user_totp WHERE user_id = (SELECT id FROM users WHERE username = ?1)", [username]).map_err(e)?;
+        Ok(n > 0)
+    }
+
+    pub fn totp_secret(&self, user_id: &str) -> Res<Option<Vec<u8>>> {
+        self.c().query_row("SELECT secret FROM user_totp WHERE user_id = ?1", [user_id], |r| r.get(0)).optional().map_err(e)
+    }
+
+    /// Records that `step` was used; false if that step (or a later one) was already used: a replay.
+    pub fn use_totp_step(&self, user_id: &str, step: i64) -> Res<bool> {
+        let n = self.c().execute("UPDATE user_totp SET last_step = ?1 WHERE user_id = ?2 AND last_step < ?1", params![step, user_id]).map_err(e)?;
+        Ok(n == 1)
+    }
+
+    pub fn create_mfa(&self, hash: &str, user_id: &str, expires: i64) -> Res<()> {
+        self.c().execute("INSERT INTO mfa_pending (hash, user_id, expires) VALUES (?1, ?2, ?3)", params![hash, user_id, expires]).map_err(e)?;
+        Ok(())
+    }
+
+    /// Counts one attempt against a pending second step; None if unknown, expired or used up (5 tries).
+    pub fn mfa_attempt(&self, hash: &str, now: i64) -> Res<Option<String>> {
+        let mut c = self.c();
+        let tx = c.transaction().map_err(e)?;
+        let row: Option<(String, i64)> = tx
+            .query_row("SELECT user_id, attempts FROM mfa_pending WHERE hash = ?1 AND expires > ?2", params![hash, now], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(e)?;
+        let out = match row {
+            None => None,
+            Some((_, n)) if n >= 5 => {
+                tx.execute("DELETE FROM mfa_pending WHERE hash = ?1", [hash]).map_err(e)?;
+                None
+            }
+            Some((uid, _)) => {
+                tx.execute("UPDATE mfa_pending SET attempts = attempts + 1 WHERE hash = ?1", [hash]).map_err(e)?;
+                Some(uid)
+            }
+        };
+        tx.commit().map_err(e)?;
+        Ok(out)
+    }
+
+    pub fn delete_mfa(&self, hash: &str) -> Res<()> {
+        self.c().execute("DELETE FROM mfa_pending WHERE hash = ?1", [hash]).map_err(e)?;
+        Ok(())
+    }
+
     pub fn delete_session(&self, hash: &str) -> Res<()> {
         self.c().execute("DELETE FROM sessions WHERE hash = ?1", [hash]).map_err(e)?;
         Ok(())
@@ -552,7 +615,7 @@ impl Db {
 
     pub fn purge_expired(&self, now: i64) -> Res<()> {
         let c = self.c();
-        for t in ["auth_codes", "sessions", "access_tokens", "refresh_tokens"] {
+        for t in ["auth_codes", "sessions", "access_tokens", "refresh_tokens", "mfa_pending"] {
             c.execute(&format!("DELETE FROM {t} WHERE expires <= ?1"), [now]).map_err(e)?;
         }
         Ok(())

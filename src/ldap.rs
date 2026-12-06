@@ -474,12 +474,12 @@ impl Session {
                     let _ = self.provider.authenticate("\u{0}unknown", &String::from_utf8_lossy(password));
                     return Ok(result(0x61, INVALID_CREDENTIALS, "invalid credentials"));
                 };
-                match self.provider.authenticate(&username, &String::from_utf8_lossy(password)) {
+                match self.provider.authenticate_combined(&username, &String::from_utf8_lossy(password)) {
                     Ok(u) => {
                         self.bound = Some(u);
                         Ok(result(0x61, SUCCESS, ""))
                     }
-                    Err(AuthFailure::Invalid | AuthFailure::Locked) => Ok(result(0x61, INVALID_CREDENTIALS, "invalid credentials")),
+                    Err(AuthFailure::Invalid | AuthFailure::Locked | AuthFailure::NeedsCode(_)) => Ok(result(0x61, INVALID_CREDENTIALS, "invalid credentials")),
                 }
             }
             0xA3 => Ok(result(0x61, AUTH_METHOD_NOT_SUPPORTED, "SASL is not supported")),

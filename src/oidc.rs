@@ -17,6 +17,7 @@ pub const SESSION_TTL: i64 = 8 * 3600;
 pub const REFRESH_TTL: i64 = 30 * 24 * 3600;
 /// A new signing key is published in the JWKS this long before it signs.
 pub const KEY_PUBLISH_DELAY: i64 = 600;
+pub const MFA_TTL: i64 = 300;
 const LOGIN_WINDOW: i64 = 300;
 const LOGIN_MAX_FAILURES: u32 = 10;
 
@@ -83,10 +84,20 @@ impl Response {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum AuthFailure {
     Invalid,
     Locked,
+    /// The password was right but the account has a second factor: the
+    /// caller must collect and check a code (see `verify_second_factor`).
+    /// Callers that do not know about this simply fail the login.
+    NeedsCode(crate::store::User),
+}
+
+pub(crate) enum LoginStep {
+    Done(crate::store::User),
+    Retry(String),
+    NeedCode { token: String, msg: Option<String> },
 }
 
 pub struct Provider {
@@ -310,15 +321,17 @@ impl Provider {
         if cookie_csrf.is_empty() || !ct_eq(cookie_csrf.as_bytes(), field("csrf").as_bytes()) {
             return error_page("The login form expired. Go back and try again.");
         }
-        let username = field("username");
         let new_csrf = random_token();
         let retry = |msg: &str| {
             login_page(&req.query, &client, &new_csrf, Some(msg)).with_header("set-cookie", self.cookie("wk_csrf", &new_csrf, 600))
         };
-        let user = match self.authenticate(username, field("password")) {
-            Ok(u) => u,
-            Err(AuthFailure::Locked) => return retry("Too many failed attempts. Try again in a few minutes."),
-            Err(AuthFailure::Invalid) => return retry("Wrong username or password."),
+        let user = match self.process_login(&|n| field(n).to_string()) {
+            LoginStep::Done(u) => u,
+            LoginStep::Retry(m) => return retry(&m),
+            LoginStep::NeedCode { token, msg } => {
+                return code_form(&format!("/authorize?{}", req.query), &[], &client.name, &new_csrf, &token, msg.as_deref())
+                    .with_header("set-cookie", self.cookie("wk_csrf", &new_csrf, 600));
+            }
         };
         let session_token = random_token();
         if self.db.insert_session(&token_hash(&session_token), &user.id, now, now + SESSION_TTL).is_err() {
@@ -327,6 +340,76 @@ impl Provider {
         issue(&user.id, now)
             .with_header("set-cookie", self.cookie("wk_session", &session_token, SESSION_TTL))
             .with_header("set-cookie", self.cookie("wk_csrf", "", 0))
+    }
+
+    /// One step of the web login form: password, or (after a password for an
+    /// account with a second factor) the code.
+    pub(crate) fn process_login(&self, field: &dyn Fn(&str) -> String) -> LoginStep {
+        let now = self.now();
+        let mfa_token = field("mfa_token");
+        if mfa_token.is_empty() {
+            return match self.authenticate(&field("username"), &field("password")) {
+                Ok(u) => LoginStep::Done(u),
+                Err(AuthFailure::Locked) => LoginStep::Retry("Too many failed attempts. Try again in a few minutes.".into()),
+                Err(AuthFailure::Invalid) => LoginStep::Retry("Wrong username or password.".into()),
+                Err(AuthFailure::NeedsCode(u)) => {
+                    let token = random_token();
+                    if self.db.create_mfa(&token_hash(&token), &u.id, now + MFA_TTL).is_err() {
+                        return LoginStep::Retry("Server error.".into());
+                    }
+                    LoginStep::NeedCode { token, msg: None }
+                }
+            };
+        }
+        let hash = token_hash(&mfa_token);
+        let expired = || LoginStep::Retry("That sign-in step expired or ran out of tries. Start again.".into());
+        let Ok(Some(uid)) = self.db.mfa_attempt(&hash, now) else { return expired() };
+        let Ok(Some(user)) = self.db.user_by_id(&uid).map(|u| u.filter(|u| !u.disabled)) else { return expired() };
+        if self.verify_second_factor(&user, &field("code")) {
+            let _ = self.db.delete_mfa(&hash);
+            LoginStep::Done(user)
+        } else {
+            LoginStep::NeedCode { token: mfa_token, msg: Some("Wrong code.".into()) }
+        }
+    }
+
+    /// Checks a TOTP code: within one step either side, never twice, and
+    /// counted against the same lockout as wrong passwords.
+    pub fn verify_second_factor(&self, user: &crate::store::User, code: &str) -> bool {
+        let now = self.now();
+        if self.locked_out(&user.username, now) {
+            return false;
+        }
+        let Ok(Some(secret)) = self.db.totp_secret(&user.id) else { return false };
+        let ok = crate::totp::check(&secret, code, now).is_some_and(|step| self.db.use_totp_step(&user.id, step).unwrap_or(false));
+        if ok {
+            self.clear_failures(&user.username);
+        } else {
+            self.record_failure(&user.username, now);
+        }
+        ok
+    }
+
+    /// LDAP has one secret field: for accounts with a second factor it must
+    /// be the password followed by the 6-digit code.
+    pub fn authenticate_combined(&self, username: &str, secret: &str) -> Result<crate::store::User, AuthFailure> {
+        let uname = username.to_lowercase();
+        let has_totp = self.db.user_by_name(&uname).ok().flatten().is_some_and(|u| self.db.totp_secret(&u.id).ok().flatten().is_some());
+        if !has_totp {
+            return match self.authenticate(username, secret) {
+                Err(AuthFailure::NeedsCode(_)) => Err(AuthFailure::Invalid),
+                other => other,
+            };
+        }
+        let cut = secret.len().saturating_sub(crate::totp::DIGITS as usize);
+        let (password, code) = if secret.is_char_boundary(cut) { secret.split_at(cut) } else { (secret, "") };
+        match self.authenticate(username, password) {
+            Err(AuthFailure::NeedsCode(u)) => {
+                if self.verify_second_factor(&u, code) { Ok(u) } else { Err(AuthFailure::Invalid) }
+            }
+            Ok(_) => Err(AuthFailure::Invalid), // cannot happen for a TOTP account
+            Err(e) => Err(e),
+        }
     }
 
     /// Password check shared by every protocol (web login, LDAP bind): same
@@ -342,6 +425,9 @@ impl Provider {
         let ok = auth::verify_password(password, user.as_ref().map(|u| u.password_hash.as_str()));
         match (ok, user.filter(|u| !u.disabled)) {
             (true, Some(u)) => {
+                if self.db.totp_secret(&u.id).ok().flatten().is_some() {
+                    return Err(AuthFailure::NeedsCode(u));
+                }
                 self.clear_failures(username);
                 Ok(u)
             }
@@ -705,4 +791,22 @@ pub(crate) fn login_form(action: &str, hidden: &[(&str, &str)], app_name: &str, 
         csrf = html_escape(csrf),
     );
     Response::html(200, page("Sign in", &body))
+}
+
+/// Second step of the login: the code.
+pub(crate) fn code_form(action: &str, hidden: &[(&str, &str)], app_name: &str, csrf: &str, token: &str, error: Option<&str>) -> Response {
+    let err = error.map(|m| format!("<p class=\"err\">{}</p>", html_escape(m))).unwrap_or_default();
+    let hid: String = hidden.iter().map(|(k, v)| format!("<input type=\"hidden\" name=\"{}\" value=\"{}\">", html_escape(k), html_escape(v))).collect();
+    let body = format!(
+        "<h1>Verification code</h1><p>Enter the code from your authenticator app to continue to {name}.</p>{err}\
+         <form method=\"post\" action=\"{action}\">\
+         <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><input type=\"hidden\" name=\"mfa_token\" value=\"{token}\">{hid}\
+         <input name=\"code\" placeholder=\"123456\" inputmode=\"numeric\" autocomplete=\"one-time-code\" pattern=\"[0-9 ]*\" autofocus required>\
+         <button type=\"submit\">Verify</button></form>",
+        name = html_escape(app_name),
+        action = html_escape(action),
+        csrf = html_escape(csrf),
+        token = html_escape(token),
+    );
+    Response::html(200, page("Verification code", &body))
 }

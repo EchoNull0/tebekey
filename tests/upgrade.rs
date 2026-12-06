@@ -66,7 +66,7 @@ fn schema_v1_data_reaches_the_latest_version() {
     drop(Db::open(&path).unwrap());
     let c = Connection::open(&path).unwrap();
     let v: i64 = c.query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0)).unwrap();
-    assert_eq!(v, 3);
+    assert_eq!(v, 4);
 }
 
 #[test]
@@ -79,7 +79,7 @@ fn backup_and_restore_roundtrip() {
     assert!(db.backup_to(&out).is_err(), "must not overwrite an existing backup");
     // the live database keeps working and the copy is complete and independent
     db.create_group("later", 6).unwrap();
-    assert_eq!(Db::verify_file(&out).unwrap(), 3);
+    assert_eq!(Db::verify_file(&out).unwrap(), 4);
     let copy = Db::open(&out).unwrap();
     let names: Vec<String> = copy.list_groups().unwrap().into_iter().map(|g| g.0).collect();
     assert_eq!(names, vec!["added-after", "staff"]);
@@ -89,4 +89,18 @@ fn backup_and_restore_roundtrip() {
     assert!(Db::verify_file(&junk).is_err());
     let newer = old_file("newer", &format!("{}\nINSERT INTO schema_version VALUES (99);", include_str!("fixtures/v1.sql")));
     assert!(Db::verify_file(&newer).is_err());
+}
+
+#[test]
+fn schema_v3_data_opens_and_gets_totp_tables() {
+    let path = old_file("v3", include_str!("fixtures/v3.sql"));
+    let db = Db::open(&path).unwrap();
+    let sp = db.sp("https://sp.old/m").unwrap().unwrap();
+    assert_eq!((sp.name_id.as_str(), sp.sign.as_str()), ("email", "both"));
+    assert_eq!(db.groups_of("u1").unwrap(), vec!["staff"]);
+    // new in v4: a second factor for a user that existed before
+    assert!(db.set_totp("alice", &[1u8; 20], 5).unwrap());
+    assert!(db.totp_secret("u1").unwrap().is_some());
+    assert!(db.use_totp_step("u1", 10).unwrap());
+    assert!(!db.use_totp_step("u1", 10).unwrap());
 }
