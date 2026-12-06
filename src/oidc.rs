@@ -1155,7 +1155,22 @@ impl Provider {
         if let Some(n) = nonce {
             claims["nonce"] = json!(n);
         }
-        if scope.split(' ').any(|s| s == "groups") {
+        // Many relying parties (kube-apiserver, for one) read only the ID token,
+        // so the claims the granted scopes allow are repeated here.
+        let granted: Vec<&str> = scope.split(' ').collect();
+        if granted.contains(&"profile") {
+            claims["preferred_username"] = json!(user.username);
+            if let Some(n) = &user.name {
+                claims["name"] = json!(n);
+            }
+        }
+        if granted.contains(&"email")
+            && let Some(m) = &user.email
+        {
+            claims["email"] = json!(m);
+            claims["email_verified"] = json!(true);
+        }
+        if granted.contains(&"groups") {
             claims["groups"] = json!(self.db.groups_of(&user.id).unwrap_or_default());
         }
         let mut out = json!({

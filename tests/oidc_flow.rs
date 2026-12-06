@@ -171,6 +171,10 @@ fn full_flow_confidential_client() {
     assert_eq!(claims["aud"], "web");
     assert_eq!(claims["sub"], "u1");
     assert_eq!(claims["nonce"], "n1");
+    assert_eq!(claims["email"], "a@example.test");
+    assert_eq!(claims["email_verified"], true);
+    assert_eq!(claims["preferred_username"], "alice");
+    assert_eq!(claims["name"], "Alice A");
     let at = t["access_token"].as_str().unwrap();
     assert_eq!(claims["at_hash"], b64(&sha256(at.as_bytes())[..16]));
     let mut ui = get("/userinfo", "", None);
