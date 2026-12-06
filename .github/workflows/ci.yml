@@ -82,8 +82,8 @@ jobs:
       - name: mod_auth_mellon as a service provider
         run: |
           sudo apt-get update
-          sudo apt-get install -y apache2 libapache2-mod-auth-mellon openssl
-          python -m pip install requests
+          sudo apt-get install -y -qq apache2 libapache2-mod-auth-mellon openssl > /dev/null
+          python -m pip install -q requests
           python tools/saml-mellon-test.py target/release/tebekey "$RUNNER_TEMP/saml-mellon"
   oidc-product:
     runs-on: ubuntu-latest
