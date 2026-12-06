@@ -88,8 +88,16 @@ def one_mode(m):
             open(os.path.join(sp, logger), "w").write(txt)
         open(os.path.join(sp, "attribute-map.xml"), "w").write(
             '<Attributes xmlns="urn:mace:shibboleth:2.0:attribute-map" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n'
-            + "".join(f'  <Attribute name="{n}" id="{n}"/>\n' for n in ("uid", "mail", "groups", "displayName"))
+            + "".join(f'  <Attribute name="{n}" id="{n}" nameFormat="urn:oasis:names:tc:SAML:2.0:attrname-format:basic"/>\n'
+                      for n in ("uid", "mail", "groups", "displayName"))
             + "</Attributes>\n")
+        open(os.path.join(sp, "attribute-policy.xml"), "w").write(
+            '<afp:AttributeFilterPolicyGroup id="policy" xmlns:afp="urn:mace:shibboleth:2.0:afp" '
+            'xmlns:basic="urn:mace:shibboleth:2.0:afp:mf:basic" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n'
+            '  <afp:AttributeFilterPolicy id="all"><afp:PolicyRequirementRule xsi:type="basic:ANY"/>\n'
+            + "".join(f'    <afp:AttributeRule attributeID="{n}"><afp:PermitValueRule xsi:type="basic:ANY"/></afp:AttributeRule>\n'
+                      for n in ("uid", "mail", "groups", "displayName"))
+            + '  </afp:AttributeFilterPolicy>\n</afp:AttributeFilterPolicyGroup>\n')
         entity = f"{SP}/shibboleth"
         open(os.path.join(sp, "shibboleth2.xml"), "w").write(f'''<SPConfig xmlns="urn:mace:shibboleth:3.0:native:sp:config"
     xmlns:conf="urn:mace:shibboleth:3.0:native:sp:config" clockSkew="180">
@@ -104,6 +112,7 @@ def one_mode(m):
     </Sessions>
     <Errors supportContact="root@localhost" logoLocation="/shibboleth-sp/logo.jpg" styleSheet="/shibboleth-sp/main.css"/>
     <MetadataProvider type="XML" validate="false" path="{sp}/idp.xml"/>
+    <AttributeFilter type="XML" validate="false" path="{sp}/attribute-policy.xml"/>
     <AttributeExtractor type="XML" validate="false" reloadChanges="false" path="{sp}/attribute-map.xml"/>
     <CredentialResolver type="File" use="signing" key="{sp}/sp-key.pem" certificate="{sp}/sp-cert.pem"/>
   </ApplicationDefaults>
@@ -185,7 +194,7 @@ ScriptAlias /secure/whoami {cgi}
         if "alice@example.test" not in body:
             print(f"{m}: HTTP {final.status_code} {body[:400]}\n--- Session handler ---\n" + s.get(SP + "/Shibboleth.sso/Session").text[:1500]
                   + "\n--- logs ---\n" + tail(f"{sp}/error.log", 1500) + tail(f"{sp}/native.log", 2500) + tail(f"{sp}/shibd.log", 4000) + tail(os.path.join(sp, "shibd.out"), 1500))
-            print("log files:", sorted(os.listdir(sp)))
+            print("log files:", sorted(os.listdir(sp)), "\nshibd.logger:", open(os.path.join(sp, "shibd.logger")).read()[:600])
         check(f"{m}: Shibboleth accepts the response and starts a session", "alice@example.test" in body, body[:300])
         check(f"{m}: REMOTE_USER is the e-mail address", "REMOTE_USER=alice@example.test" in body, body[:300])
         check(f"{m}: attributes arrive", "uid=alice" in body and "groups=staff" in body and "displayName=Alice A" in body, body[:600])
