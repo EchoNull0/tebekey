@@ -67,9 +67,12 @@ tebekey saml sp add https://wiki.example.com/saml/metadata --acs https://wiki.ex
   are not notified. Not supported: IdP-initiated SSO, IdP-initiated logout,
   encrypted assertions, artifact binding. Requests do not need to be signed;
   the response only goes to a registered ACS URL.
-* Tried in CI: SimpleSAMLphp 2 and the python3-saml library (registered from the
-  service provider's own metadata). Other products have not been tried.
-* Attributes sent (names as is, basic name format): `uid` (user name), `displayName`, `mail` (if the account has an address) and `groups` (if it has any).
+* Tried in CI: SimpleSAMLphp 2, Shibboleth SP (shibd + mod_shib), mod_auth_mellon
+  (also single logout) and the python3-saml library, each registered from the
+  service provider's own metadata. Other products have not been tried. In
+  Shibboleth, map the attributes by name with `nameFormat` `...attrname-format:basic`
+  and permit them in an attribute filter, or they are dropped.
+* Attributes sent (names as is, basic name format): `uid` (user name), `displayName`, `mail` (if the account has an address) and `groups` (if it has any), plus the custom attributes set with `tebekey user attr`.
 
 ## LDAP (read-only)
 
