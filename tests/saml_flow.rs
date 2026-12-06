@@ -912,3 +912,33 @@ fn custom_attributes_are_released_in_the_assertion() {
     let (page, _) = login(&p, &authn_xml("_c2", ""), "");
     assert!(response_xml(&page).contains("Name=\"private\""));
 }
+
+#[test]
+fn typed_attributes_carry_xsi_types_in_the_assertion() {
+    let p = setup();
+    p.db.set_user_attr("alice", "level", &["7".into()]).unwrap();
+    p.db.set_user_attr("alice", "admin", &["false".into()])
+        .unwrap();
+    p.db.set_attr_type("level", "int").unwrap();
+    p.db.set_attr_type("admin", "bool").unwrap();
+    p.db.set_release_list("saml", SP, &["*".into()]).unwrap();
+    let (page, _) = login(&p, &authn_xml("_t1", ""), "");
+    let xml = response_xml(&page);
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    let xsi = "http://www.w3.org/2001/XMLSchema-instance";
+    let value = |name: &str| {
+        doc.descendants()
+            .find(|n| n.tag_name().name() == "Attribute" && n.attribute("Name") == Some(name))
+            .and_then(|a| a.children().find(|c| c.is_element()))
+            .map(|v| {
+                (
+                    v.text().unwrap().to_string(),
+                    v.attribute((xsi, "type")).map(String::from),
+                )
+            })
+            .unwrap()
+    };
+    assert_eq!(value("level"), ("7".into(), Some("xs:integer".into())));
+    assert_eq!(value("admin"), ("false".into(), Some("xs:boolean".into())));
+    assert_eq!(value("uid"), ("alice".into(), None));
+}

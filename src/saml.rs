@@ -572,6 +572,7 @@ impl Provider {
         }
         let release = self.db.release_list("saml", &sp.entity_id);
         let custom = self.db.user_attrs(&user.id).unwrap_or_default();
+        let attr_types = self.db.attr_types();
         for (name, values) in &custom {
             if release.iter().any(|r| r == "*" || r == name) {
                 attrs.push((name.as_str(), values.clone()));
@@ -592,6 +593,7 @@ impl Provider {
             auth_time,
             session_index: &format!("_{}", &random_token()[..24]),
             attrs: &attrs,
+            attr_types: &attr_types,
             sign_with: sign_assertion.then_some(&identity),
         });
         let response_id = format!("_{}", &random_token()[..32]);
@@ -670,6 +672,8 @@ struct AssertionParams<'a> {
     auth_time: i64,
     session_index: &'a str,
     attrs: &'a [(&'a str, Vec<String>)],
+    /// custom attribute name -> "int" | "bool" (others are plain strings)
+    attr_types: &'a std::collections::HashMap<String, String>,
     sign_with: Option<&'a Identity>,
 }
 
@@ -700,9 +704,14 @@ fn build_assertion(p: &AssertionParams<'_>) -> String {
     let mut attributes = String::new();
     for (name, values) in p.attrs {
         attributes.push_str(&format!("<saml:Attribute Name=\"{}\" NameFormat=\"urn:oasis:names:tc:SAML:2.0:attrname-format:basic\">", attr(name)));
+        let xsd = match p.attr_types.get(*name).map(String::as_str) {
+            Some("int") => " xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"xs:integer\"",
+            Some("bool") => " xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"xs:boolean\"",
+            _ => "",
+        };
         for v in values {
             attributes.push_str(&format!(
-                "<saml:AttributeValue>{}</saml:AttributeValue>",
+                "<saml:AttributeValue{xsd}>{}</saml:AttributeValue>",
                 text(v)
             ));
         }

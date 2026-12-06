@@ -16,6 +16,7 @@ const USAGE: &str = "usage:
   tebekey user passwd USERNAME      (new password from stdin; ends the user's sessions and tokens)
   tebekey user disable|enable USERNAME
   tebekey user totp enable|disable USERNAME   (enable prints the secret and otpauth:// URI once; LDAP then needs password+code)
+  tebekey user attr type NAME [string|int|bool]   (value type of an attribute; int and bool become JSON numbers/booleans in OIDC and xs:integer/xs:boolean in SAML)
   tebekey user attr set USERNAME NAME VALUE [VALUE...] | unset USERNAME NAME | list USERNAME   (custom attributes, released over SAML and LDAP)
   tebekey user list
   tebekey user export               (JSON on stdout: users with password hashes, e-mail, name, disabled flag and groups; not TOTP or passkeys)
@@ -331,6 +332,18 @@ fn main() {
                         .first()
                         .map(String::as_str)
                         .unwrap_or_else(|| die(USAGE));
+                    if action == "type" {
+                        let name = o.positional.get(1).unwrap_or_else(|| die(USAGE));
+                        let db = open_db(&o);
+                        match o.positional.get(2) {
+                            Some(ty) => {
+                                db.set_attr_type(name, ty).unwrap_or_else(|e| die(&e));
+                                println!("{name}: type {ty}");
+                            }
+                            None => println!("{name}: type {}", db.attr_type(name)),
+                        }
+                        return;
+                    }
                     let user = o.positional.get(1).unwrap_or_else(|| die(USAGE));
                     let db = open_db(&o);
                     match action {

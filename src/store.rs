@@ -67,6 +67,8 @@ const MIGRATIONS: &[&str] = &[
                               name TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (user_id, name, value));",
     // 12: which custom user attributes a service provider (kind 'saml') or an OpenID client (kind 'oidc') receives
     "CREATE TABLE attr_release (kind TEXT NOT NULL, id TEXT NOT NULL, names TEXT NOT NULL, PRIMARY KEY (kind, id));",
+    // 13: value type of a custom attribute ('int' or 'bool'; absent means string), the same for every user
+    "CREATE TABLE attr_types (name TEXT PRIMARY KEY, type TEXT NOT NULL CHECK (type IN ('int','bool')));",
 ];
 
 mod admin_ops;
@@ -142,6 +144,19 @@ pub fn valid_attr_name(n: &str) -> bool {
         && b.iter()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
         && !RESERVED_ATTRS.iter().any(|r| r.eq_ignore_ascii_case(n))
+}
+
+/// Value types of custom attributes. Text is the default.
+pub const ATTR_TYPES: &[&str] = &["string", "int", "bool"];
+
+/// Whether `v` is a valid value of `ty` ("string", "int", "bool"). Integers are plain decimal i64
+/// without a leading plus or zeros; booleans are exactly `true` or `false`.
+pub fn attr_value_fits(ty: &str, v: &str) -> bool {
+    match ty {
+        "int" => v.parse::<i64>().is_ok_and(|n| n.to_string() == v),
+        "bool" => v == "true" || v == "false",
+        _ => true,
+    }
 }
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -644,6 +659,10 @@ impl Db {
         {
             return Err("1-50 values, each 1-512 characters without control characters".into());
         }
+        let ty = self.attr_type(name);
+        if let Some(v) = values.iter().find(|v| !attr_value_fits(&ty, v)) {
+            return Err(format!("{v:?} is not a valid {ty} value for {name}"));
+        }
         let c = self.c();
         let id: Option<String> = c
             .query_row(
@@ -667,6 +686,58 @@ impl Db {
             .map_err(e)?;
         }
         Ok(true)
+    }
+
+    /// The value type of a custom attribute: "string", "int" or "bool".
+    pub fn attr_type(&self, name: &str) -> String {
+        self.c()
+            .query_row("SELECT type FROM attr_types WHERE name = ?1", [name], |r| {
+                r.get(0)
+            })
+            .unwrap_or_else(|_| "string".into())
+    }
+
+    /// Types of all attributes that are not plain text: name -> type.
+    pub fn attr_types(&self) -> std::collections::HashMap<String, String> {
+        let c = self.c();
+        let Ok(mut st) = c.prepare("SELECT name, type FROM attr_types") else {
+            return Default::default();
+        };
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    /// Sets the value type of an attribute name. Every stored value must already fit the new type.
+    pub fn set_attr_type(&self, name: &str, ty: &str) -> Res<()> {
+        if !valid_attr_name(name) {
+            return Err("not a valid custom attribute name".into());
+        }
+        if !ATTR_TYPES.contains(&ty) {
+            return Err(format!("type must be one of: {}", ATTR_TYPES.join(", ")));
+        }
+        let c = self.c();
+        let mut st = c
+            .prepare("SELECT value FROM user_attrs WHERE name = ?1")
+            .map_err(e)?;
+        let bad = st
+            .query_map([name], |r| r.get::<_, String>(0))
+            .map_err(e)?
+            .flatten()
+            .find(|v| !attr_value_fits(ty, v));
+        if let Some(v) = bad {
+            return Err(format!("stored value {v:?} is not a valid {ty}"));
+        }
+        if ty == "string" {
+            c.execute("DELETE FROM attr_types WHERE name = ?1", [name])
+        } else {
+            c.execute(
+                "INSERT OR REPLACE INTO attr_types (name, type) VALUES (?1, ?2)",
+                params![name, ty],
+            )
+        }
+        .map_err(e)?;
+        Ok(())
     }
 
     pub fn unset_user_attr(&self, username: &str, name: &str) -> Res<bool> {

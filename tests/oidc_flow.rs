@@ -1113,3 +1113,43 @@ fn custom_attributes_become_claims_only_when_released_and_scoped() {
     assert!(claims_of(&t).get("department").is_none());
     assert!(userinfo(&t).get("department").is_none());
 }
+
+#[test]
+fn typed_attributes_become_json_numbers_and_booleans() {
+    let p = setup();
+    p.db.set_user_attr("alice", "level", &["7".into()]).unwrap();
+    p.db.set_user_attr("alice", "admin", &["true".into()])
+        .unwrap();
+    p.db.set_user_attr("alice", "ids", &["1".into(), "2".into()])
+        .unwrap();
+    // a stored value that does not fit refuses the type change; the type is unchanged
+    p.db.set_user_attr("alice", "note", &["hello".into()])
+        .unwrap();
+    assert!(p.db.set_attr_type("note", "int").is_err());
+    assert_eq!(p.db.attr_type("note"), "string");
+    p.db.set_attr_type("level", "int").unwrap();
+    p.db.set_attr_type("admin", "bool").unwrap();
+    p.db.set_attr_type("ids", "int").unwrap();
+    // later values are checked against the type
+    assert!(p.db.set_user_attr("alice", "level", &["07".into()]).is_err());
+    assert!(p.db.set_user_attr("alice", "level", &["+7".into()]).is_err());
+    assert!(p.db.set_user_attr("alice", "admin", &["yes".into()]).is_err());
+    p.db.set_release_list(
+        "oidc",
+        "web",
+        &["level".into(), "admin".into(), "ids".into(), "note".into()],
+    )
+    .unwrap();
+    let t = code_to_tokens(&p, "openid profile");
+    let c: serde_json::Value = serde_json::from_slice(
+        &b64_decode(t["id_token"].as_str().unwrap().split('.').nth(1).unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(c["level"], serde_json::json!(7));
+    assert_eq!(c["admin"], serde_json::json!(true));
+    assert_eq!(c["ids"], serde_json::json!([1, 2]));
+    assert_eq!(c["note"], "hello");
+    // back to text
+    p.db.set_attr_type("level", "string").unwrap();
+    assert_eq!(p.db.attr_type("level"), "string");
+}

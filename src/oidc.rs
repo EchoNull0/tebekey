@@ -1302,12 +1302,22 @@ impl Provider {
         if release.is_empty() {
             return;
         }
+        let types = self.db.attr_types();
         for (name, values) in self.db.user_attrs(user_id).unwrap_or_default() {
             if release.contains(&name) && claims.get(&name).is_none() {
-                claims[&name] = if values.len() == 1 {
-                    json!(values[0])
+                let ty = types.get(&name).map(String::as_str).unwrap_or("string");
+                let typed: Vec<serde_json::Value> = values
+                    .iter()
+                    .map(|v| match ty {
+                        "int" => v.parse::<i64>().map(|n| json!(n)).unwrap_or(json!(v)),
+                        "bool" => json!(v == "true"),
+                        _ => json!(v),
+                    })
+                    .collect();
+                claims[&name] = if typed.len() == 1 {
+                    typed[0].clone()
                 } else {
-                    json!(values)
+                    json!(typed)
                 };
             }
         }
