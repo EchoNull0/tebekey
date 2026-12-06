@@ -146,6 +146,8 @@ echo json_encode(['attributes' => $as->getAttributes(), 'nameid' => $nameid]);
         action = html.unescape(re.search(r'<form method="post" action="([^"]+)"', r.text).group(1))
         resp = {k: html.unescape(v) for k, v in re.findall(r'name="([^"]+)" value="([^"]*)"', r.text)}
         check(f"{m}: the IdP answers with a form for the service provider's ACS", "SAMLResponse" in resp and action.startswith(SP), action)
+        print("cookies before ACS:", [(c.name, c.domain, c.path, c.secure) for c in s.cookies])
+        print("RelayState seen at the ACS:", resp.get("RelayState"))
         final = s.post(action, data=resp)
         try:
             who = final.json()
@@ -154,7 +156,7 @@ echo json_encode(['attributes' => $as->getAttributes(), 'nameid' => $nameid]);
             text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", re.sub(r"(?s)<(style|script).*?</\1>", "", final.text)))
             print(f"ACS answered HTTP {final.status_code}: {text[:600]}")
             print("--- php log (tail) ---")
-            print(open(os.path.join(work, "php.log")).read()[-2500:])
+            print(open(os.path.join(work, "php.log")).read()[-5000:])
         check(f"{m}: SimpleSAMLphp accepts the response and starts a session", "attributes" in who, final.text[:300])
         attrs = who.get("attributes", {})
         check(f"{m}: NameID is the e-mail address", who.get("nameid") == "alice@example.test", who.get("nameid"))
