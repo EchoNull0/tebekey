@@ -74,13 +74,13 @@ ServerName 127.0.0.1
 ErrorLog {sp_dir}/error.log
 LogLevel info
 DefaultRuntimeDir {sp_dir}/run
-MellonCacheFile {sp_dir}/run/mellon-cache
-MellonLockFile {sp_dir}/run/mellon-lock
 LoadModule mpm_prefork_module {mods}/mod_mpm_prefork.so
 LoadModule authz_core_module {mods}/mod_authz_core.so
 LoadModule alias_module {mods}/mod_alias.so
 LoadModule cgi_module {mods}/mod_cgi.so
 LoadModule auth_mellon_module {mod}
+MellonCacheFile {sp_dir}/run/mellon-cache
+MellonLockFile {sp_dir}/run/mellon-lock
 """
     cgi = os.path.join(sp_dir, "cgi", "whoami")
     open(cgi, "w").write("#!/bin/bash\necho 'Content-Type: text/plain'\necho\nenv | grep '^MELLON_' | sort\necho \"REMOTE_USER=$REMOTE_USER\"\n")
