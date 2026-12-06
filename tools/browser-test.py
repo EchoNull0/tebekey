@@ -14,7 +14,7 @@ from playwright.sync_api import sync_playwright
 binary, work = sys.argv[1], sys.argv[2]
 PORT = 18283
 ISS = f"http://localhost:{PORT}"
-CB = "http://localhost:9/cb"
+CB = "http://localhost:18999/cb"
 shutil.rmtree(work, ignore_errors=True)
 os.makedirs(work)
 
@@ -80,10 +80,10 @@ try:
                                     "scope": "openid", "state": "s1", "nonce": "n1",
                                     "code_challenge": challenge, "code_challenge_method": "S256"})
         landed = []
-        ctx.route("http://localhost:9/**", lambda route, req: (landed.append(req.url), route.fulfill(status=200, body="ok")))
+        ctx.route("http://localhost:18999/**", lambda route, req: (landed.append(req.url), route.fulfill(status=200, body="ok")))
         page.goto(ISS + "/authorize?" + q)
         page.click("#passkey-login")
-        page.wait_for_url(re.compile(r"localhost:9/cb"), timeout=15000)
+        page.wait_for_url(re.compile(r"localhost:18999/cb"), timeout=15000)
         check("passkey sign-in redirects to the client with a code", landed and "code=" in landed[0] and "state=s1" in landed[0])
 
         # 3. signed out again
