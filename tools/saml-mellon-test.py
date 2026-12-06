@@ -124,7 +124,11 @@ ScriptAlias /{m}/whoami {cgi}
             continue
     time.sleep(2)
     if apache.poll() is not None:
-        raise SystemExit("apache exited: " + open(os.path.join(work, "apache.out")).read()[-2000:])
+        t = subprocess.run(["apache2", "-t", "-f", os.path.join(sp_dir, "httpd.conf")], capture_output=True, text=True)
+        log = os.path.join(sp_dir, "error.log")
+        raise SystemExit("apache exited (code %s): " % apache.returncode + open(os.path.join(work, "apache.out")).read()[-2000:]
+                         + "\n-t: " + t.stdout[-800:] + t.stderr[-800:]
+                         + "\nerror.log: " + (open(log).read()[-2000:] if os.path.exists(log) else "(none)"))
 
     check("mod_auth_mellon metadata imports for all three modes", len(run(["saml", "sp", "list"]).split()) >= 3)
 
