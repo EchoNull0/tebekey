@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Passkey registration and sign-in in a real browser (Chromium with a CDP
+virtual authenticator) against a real tebekey server.
+
+usage: browser-test.py PATH-TO-TEBEKEY WORKDIR
+
+Needs playwright with chromium installed. The issuer is http://localhost:PORT
+because WebAuthn does not accept an IP address as the relying party id.
+"""
+import base64, hashlib, os, re, shutil, subprocess, sys, time, urllib.parse, urllib.request
+
+from playwright.sync_api import sync_playwright
+
+binary, work = sys.argv[1], sys.argv[2]
+PORT = 18283
+ISS = f"http://localhost:{PORT}"
+CB = "http://localhost:9/cb"
+shutil.rmtree(work, ignore_errors=True)
+os.makedirs(work)
+
+
+def run(args, stdin=None):
+    r = subprocess.run([binary, *args, "--data", work], input=stdin, text=True, capture_output=True)
+    assert r.returncode == 0, (args, r.stderr)
+    return r.stdout
+
+
+run(["user", "add", "alice", "--name", "Alice A"], "correct horse\n")
+run(["client", "add", "spa", "--redirect", CB, "--public"])
+server = subprocess.Popen([binary, "serve", "--data", work, "--issuer", ISS, "--listen", f"127.0.0.1:{PORT}"],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+results = []
+
+
+def check(name, cond):
+    results.append(bool(cond))
+    print(("ok   " if cond else "FAIL ") + name)
+
+
+def b64(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+try:
+    for _ in range(50):
+        try:
+            urllib.request.urlopen(ISS + "/jwks.json", timeout=1).read()
+            break
+        except Exception:
+            time.sleep(0.1)
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx = browser.new_context()
+        page = ctx.new_page()
+        cdp = ctx.new_cdp_session(page)
+        cdp.send("WebAuthn.enable")
+        cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
+            "protocol": "ctap2", "transport": "internal", "hasResidentKey": True,
+            "hasUserVerification": True, "isUserVerified": True, "automaticPresenceSimulation": True}})
+
+        # 1. password sign-in to the account page, then add a passkey
+        page.goto(ISS + "/account")
+        page.fill("input[name=username]", "alice")
+        page.fill("input[name=password]", "correct horse")
+        page.click("button[type=submit]")
+        page.wait_for_selector("#passkey-register")
+        check("account page loads after password sign-in", "/account" in page.url)
+        page.fill("#passkey-name", "virtual")
+        page.fill("#passkey-password", "correct horse")
+        page.click("#passkey-register")
+        page.wait_for_function("document.body.innerText.includes('virtual')", timeout=15000)
+        check("passkey registered and listed", True)
+
+        # 2. drop the session cookies: only the passkey can sign in now
+        ctx.clear_cookies()
+        verifier = b64(os.urandom(32))
+        challenge = b64(hashlib.sha256(verifier.encode()).digest())
+        q = urllib.parse.urlencode({"client_id": "spa", "redirect_uri": CB, "response_type": "code",
+                                    "scope": "openid", "state": "s1", "nonce": "n1",
+                                    "code_challenge": challenge, "code_challenge_method": "S256"})
+        landed = []
+        ctx.route("http://localhost:9/**", lambda route, req: (landed.append(req.url), route.fulfill(status=200, body="ok")))
+        page.goto(ISS + "/authorize?" + q)
+        page.click("#passkey-login")
+        page.wait_for_url(re.compile(r"localhost:9/cb"), timeout=15000)
+        check("passkey sign-in redirects to the client with a code", landed and "code=" in landed[0] and "state=s1" in landed[0])
+
+        # 3. signed out again
+        ctx.clear_cookies()
+        page.goto(ISS + "/account")
+        check("signed-out account page asks for sign-in", page.query_selector("input[name=password]") is not None)
+        browser.close()
+finally:
+    server.terminate()
+    server.wait()
+
+print(f"{sum(results)}/{len(results)} checks passed")
+sys.exit(0 if all(results) else 1)
