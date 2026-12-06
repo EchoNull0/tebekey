@@ -87,3 +87,5 @@ jobs:
           gh release download --repo oauth2-proxy/oauth2-proxy --pattern '*linux-amd64.tar.gz' --dir "$RUNNER_TEMP/o2p"
           tar -xzf "$RUNNER_TEMP"/o2p/*.tar.gz -C "$RUNNER_TEMP/o2p" --strip-components=1
           python tools/oidc-product-test.py target/release/tebekey "$RUNNER_TEMP/oidc-product" "$RUNNER_TEMP/o2p/oauth2-proxy"
+      - name: Grafana as an OpenID Connect client
+        run: python tools/grafana-test.py target/release/tebekey "$RUNNER_TEMP/grafana"
