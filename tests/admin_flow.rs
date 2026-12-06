@@ -933,6 +933,9 @@ fn custom_attributes_and_their_release_from_the_ui() {
         location(&r).contains("err="),
         "standard claim names are refused"
     );
+    let r = s.post(&p, "/admin/ldap/release", &[("names", "department")]);
+    assert!(!location(&r).contains("err="), "{}", location(&r));
+    assert_eq!(p.db.release_list("ldap", "ldap"), vec!["department"]);
     // deleting the application or provider forgets the list
     s.post(&p, "/admin/clients/delete", &[("id", "app")]);
     assert!(p.db.release_list("oidc", "app").is_empty());

@@ -28,6 +28,7 @@ const USAGE: &str = "usage:
   tebekey saml key list|rotate [--delay 3d]|prune --issuer URL   (SAML signing key rotation: the new certificate is published at once and signs after the delay)
   tebekey saml sp attrs ENTITY_ID [NAME... | *]   (custom attributes this service provider receives; none by default)
   tebekey client attrs CLIENT_ID [NAME...]        (custom attributes put in this client's ID token and userinfo, with scope profile)
+  tebekey ldap attrs [NAME... | *]                 (custom attributes visible over LDAP; none by default)
   tebekey saml sp list              (the IdP metadata is served at <issuer>/saml/metadata)
   tebekey backup FILE               (consistent copy, safe while the server runs; refuses to overwrite)
   tebekey restore FILE [--force]    (stop the server first; checks the file; keeps the old data as tebekey.db.before-restore)
@@ -745,6 +746,21 @@ fn main() {
             {
                 println!("{c}");
             }
+        }
+        "ldap" if rest.first().map(String::as_str) == Some("attrs") => {
+            let o = Opts::parse(&rest[1..], &[]);
+            let db = open_db(&o);
+            let names: Vec<String> = o.positional.clone();
+            db.set_release_list("ldap", "ldap", &names)
+                .unwrap_or_else(|e| die(&e));
+            println!(
+                "LDAP shows: {}",
+                if names.is_empty() {
+                    "no custom attributes".into()
+                } else {
+                    names.join(", ")
+                }
+            );
         }
         "client" if rest.first().map(String::as_str) == Some("attrs") => {
             let o = Opts::parse(&rest[1..], &[]);

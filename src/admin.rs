@@ -389,7 +389,8 @@ impl Provider {
         format!(
             "<form method=\"get\" action=\"/admin/users\" class=\"row\"><input name=\"q\" value=\"{}\" placeholder=\"Search name, e-mail or display name\"><button>Search</button></form>\
              <table><tr><th>User</th><th>Name</th><th>E-mail</th><th></th></tr>{rows}</table>{}\
-             <h2>New user</h2>{}",
+             <h2>New user</h2>{}\
+             <h2>Custom attributes visible over LDAP</h2><p class=\"meta\">One name per line, or <code>*</code> for all. None by default. LDAP has no per-client filter: a user sees these on their own entry, readers see them on everyone's.</p>{}",
             h(query),
             pager(
                 "/admin/users",
@@ -406,6 +407,16 @@ impl Provider {
                  <label>E-mail<input name=\"email\" type=\"email\"></label>\
                  <label>Initial password<input name=\"password\" type=\"password\" autocomplete=\"new-password\" required></label>",
                 "Create user",
+                false,
+            ),
+            form(
+                "/admin/ldap/release",
+                csrf,
+                &format!(
+                    "<label>Attribute names<textarea name=\"names\" rows=\"2\">{}</textarea></label>",
+                    h(&self.db.release_list("ldap", "ldap").join("\n"))
+                ),
+                "Save",
                 false,
             ),
         )
@@ -1387,6 +1398,16 @@ impl Provider {
                         ok(client_page(&id), "Saved.")
                     }
                     _ => bad("/admin/clients".into(), "No such application."),
+                }
+            }
+            "/ldap/release" => {
+                let names = split_names(get(f, "names"));
+                match db.set_release_list("ldap", "ldap", &names) {
+                    Ok(()) => {
+                        log("admin.ldap.attrs", &format!("attrs={}", names.join(",")));
+                        ok("/admin/users".into(), "Saved.")
+                    }
+                    Err(e) => bad("/admin/users".into(), &e),
                 }
             }
             "/clients/release" => {

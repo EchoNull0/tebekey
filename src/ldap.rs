@@ -298,7 +298,12 @@ impl Directory {
                 .map(|(g, _)| g.clone())
                 .collect()
         };
-        let custom = provider.db.all_user_attrs().unwrap_or_default();
+        // custom attributes appear only if an administrator listed them for LDAP
+        let release = provider.db.release_list("ldap", "ldap");
+        let mut custom = provider.db.all_user_attrs().unwrap_or_default();
+        for list in custom.values_mut() {
+            list.retain(|(n, _)| release.iter().any(|r| r == "*" || r == n));
+        }
         let custom_of = |uid: &str| custom.get(uid).cloned().unwrap_or_default();
         let mut out = Vec::new();
         if is_reader {

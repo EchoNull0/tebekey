@@ -34,6 +34,8 @@ subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-ke
                check=True, capture_output=True)
 run(["user", "add", "alice", "--email", "alice@example.test", "--name", "Alice A"], "correct horse\n")
 run(["user", "attr", "set", "alice", "department", "eng", "ops"])
+run(["user", "attr", "set", "alice", "badge", "7"])
+run(["ldap", "attrs", "department"])  # only this one is visible over LDAP
 srv_p = subprocess.Popen([binary, "serve", "--data", os.path.join(work, "d"), "--issuer", ISS, "--listen", f"127.0.0.1:{PORT}",
                           "--ldap-listen", f"127.0.0.1:{LPORT}", "--ldap-base", "dc=example,dc=com",
                           "--ldap-tls-cert", crt, "--ldap-tls-key", key], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -53,6 +55,8 @@ try:
     c.search("dc=example,dc=com", "(department=ops)", search_scope=SUBTREE, attributes=["department"])
     check("custom attribute is searchable and listed over LDAP",
           [sorted(e.department.values) for e in c.entries] == [["eng", "ops"]])
+    c.search("dc=example,dc=com", "(objectClass=inetOrgPerson)", search_scope=SUBTREE, attributes=["badge", "department"])
+    check("attributes not listed for LDAP stay hidden", c.entries and not c.entries[0].entry_attributes_as_dict.get("badge"))
     c.unbind()
     try:
         bad = Server("localhost", port=LPORT, use_ssl=True, tls=Tls(validate=ssl.CERT_REQUIRED, ca_certs_file=os.devnull))
