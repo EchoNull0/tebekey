@@ -29,7 +29,11 @@ out = run(["client", "add", "web", "--redirect", CB, "--post-logout", "http://12
 secret = re.search(r"client_secret: (\S+)", out).group(1)
 run(["client", "add", "spa", "--redirect", CB, "--public"])
 
-server = subprocess.Popen([binary, "serve", "--data", work, "--issuer", ISS, "--listen", f"127.0.0.1:{PORT}"],
+LPORT = 13899
+run(["user", "add", "svc", "--name", "Directory Reader"], "service pass 1\n")
+run(["group", "add", "ldap-readers"]); run(["group", "member", "add", "ldap-readers", "svc"])
+server = subprocess.Popen([binary, "serve", "--data", work, "--issuer", ISS, "--listen", f"127.0.0.1:{PORT}",
+                           "--ldap-listen", f"127.0.0.1:{LPORT}", "--ldap-base", "dc=example,dc=com"],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 checks = []
 def check(name, cond):
@@ -114,6 +118,51 @@ try:
     # --- logout ---
     lo = web.get(f"{ISS}/logout?client_id=web&post_logout_redirect_uri={urllib.parse.quote('http://127.0.0.1:9/bye')}&state=x", allow_redirects=False)
     check("logout asks for confirmation", lo.status_code == 200 and "Sign out" in lo.text)
+
+    # --- LDAP with an independent client (ldap3) ---
+    from ldap3 import Server, Connection, ALL, SUBTREE, BASE, LEVEL
+    from ldap3.core.exceptions import LDAPBindError
+    srv = Server("127.0.0.1", port=LPORT, get_info=ALL)
+    anon = Connection(srv, auto_bind=True)
+    check("ldap3 reads root DSE (naming context)", "dc=example,dc=com" in [str(x) for x in srv.info.naming_contexts])
+    check("ldap3: LDAP v3 advertised", "3" in [str(x) for x in srv.info.supported_ldap_versions])
+    check("anonymous search refused", not anon.search("dc=example,dc=com", "(objectClass=*)") and anon.result["result"] == 50)
+    anon.unbind()
+    user = Connection(srv, "uid=alice,ou=users,dc=example,dc=com", "correct horse", auto_bind=True)
+    check("user bind OK", user.bound)
+    user.search("dc=example,dc=com", "(objectClass=inetOrgPerson)", search_scope=SUBTREE, attributes=["uid", "mail", "memberOf", "cn"])
+    check("user sees exactly their own entry", [e.entry_dn for e in user.entries] == ["uid=alice,ou=users,dc=example,dc=com"])
+    e = user.entries[0]
+    check("attributes mapped (mail, cn, memberOf)", e.mail.value == "alice@example.test" and e.cn.value == "Alice A" and "cn=staff,ou=groups,dc=example,dc=com" in e.memberOf.values)
+    check("who am I", user.extend.standard.who_am_i() == "dn:uid=alice,ou=users,dc=example,dc=com")
+    check("write refused", not user.add("uid=x,ou=users,dc=example,dc=com", "inetOrgPerson", {"cn": "x", "sn": "x"}) and user.result["result"] == 53)
+    user.unbind()
+    try:
+        Connection(srv, "uid=alice,ou=users,dc=example,dc=com", "wrong", auto_bind=True)
+        check("wrong password rejected", False)
+    except LDAPBindError:
+        check("wrong password rejected", True)
+    rd = Connection(srv, "uid=svc,ou=users,dc=example,dc=com", "service pass 1", auto_bind=True)
+    rd.search("ou=users,dc=example,dc=com", "(|(uid=alice)(mail=*@example.test))", search_scope=LEVEL, attributes=["uid"])
+    check("reader finds users with OR filter", sorted(str(x.uid) for x in rd.entries) == ["alice"])
+    rd.search("dc=example,dc=com", "(&(objectClass=groupOfNames)(member=uid=alice,ou=users,dc=example,dc=com))", attributes=["cn"])
+    check("reader finds groups by member", [str(x.cn) for x in rd.entries] == ["staff"])
+    rd.search("ou=users,dc=example,dc=com", "(cn=Dir*)", attributes=["uid"], size_limit=1)
+    check("substring filter works", [str(x.uid) for x in rd.entries] == ["svc"])
+    rd.unbind()
+    import socket
+    def raw(data):
+        c = socket.create_connection(("127.0.0.1", LPORT), timeout=5); c.sendall(data)
+        try:
+            got = c.recv(4096); more = c.recv(4096)
+        except socket.timeout:
+            got, more = b"timeout", b"timeout"
+        c.close(); return got, more
+    got, more = raw(b"\xff\xff\xff garbage")
+    check("garbage gets a notice of disconnection and a close", b"1.3.6.1.4.1.1466.20036" in got and more == b"")
+    got, more = raw(bytes([0x30, 0x84, 0x7f, 0xff, 0xff, 0xff]))
+    check("a 2 GiB length claim is refused, not buffered", b"1.3.6.1.4.1.1466.20036" in got and more == b"")
+    check("server still answers after abuse", Connection(srv, auto_bind=True).bound)
 finally:
     server.terminate()
     try:
