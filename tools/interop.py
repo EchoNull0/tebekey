@@ -28,6 +28,10 @@ run(["group", "add", "staff"]); run(["group", "member", "add", "staff", "alice"]
 out = run(["client", "add", "web", "--redirect", CB, "--post-logout", "http://127.0.0.1:9/bye"])
 secret = re.search(r"client_secret: (\S+)", out).group(1)
 run(["client", "add", "spa", "--redirect", CB, "--public"])
+run(["user", "add", "carol"], "carol password 1\n")
+totp_out = run(["user", "totp", "enable", "carol"])
+totp_secret = re.search(r"secret: (\S+)", totp_out).group(1)
+totp_uri = re.search(r"uri:\s+(\S+)", totp_out).group(1)
 
 LPORT = 13899
 ACS = "http://127.0.0.1:9/acs"
@@ -253,6 +257,31 @@ try:
     assertion = root.find(SAML + "Assertion")
     verified = XMLVerifier().verify(etree.tostring(assertion), x509_cert=cert.public_bytes(Encoding.PEM).decode(), expect_references=1)
     check("signxml verifies the assertion", verified.signed_xml.get("ID") == assertion.get("ID"))
+
+    # --- TOTP with an independent implementation (pyotp) ---
+    import pyotp
+    totp = pyotp.TOTP(totp_secret)
+    check("otpauth URI is well formed (pyotp parses it)", pyotp.parse_uri(totp_uri).secret == totp_secret)
+    v = "t" * 64
+    cc = base64.urlsafe_b64encode(hashlib.sha256(v.encode()).digest()).decode().rstrip("=")
+    q = urllib.parse.urlencode(dict(client_id="spa", redirect_uri=CB, response_type="code", scope="openid", code_challenge=cc, code_challenge_method="S256"))
+    import html as htmlmod
+    web = requests.Session()
+    page = web.get(f"{ISS}/authorize?{q}", allow_redirects=False)
+    csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
+    r1 = web.post(f"{ISS}/authorize?{q}", data={"csrf": csrf, "username": "carol", "password": "carol password 1"}, allow_redirects=False)
+    check("password alone leads to the code page, no redirect", r1.status_code == 200 and 'name="code"' in r1.text and "location" not in r1.headers)
+    csrf2 = re.search(r'name="csrf" value="([^"]+)"', r1.text).group(1)
+    token = htmlmod.unescape(re.search(r'name="mfa_token" value="([^"]+)"', r1.text).group(1))
+    r2 = web.post(f"{ISS}/authorize?{q}", data={"csrf": csrf2, "mfa_token": token, "code": totp.now()}, allow_redirects=False)
+    check("code from pyotp completes the login", r2.status_code == 303 and "code=" in r2.headers["location"])
+    # LDAP: password followed by the current code (carol is not in ldap-readers, so only the bind is checked)
+    now_code = totp.at(time.time() + 30)  # next step: the one used above must not work again
+    c = Connection(srv, "uid=carol,ou=users,dc=example,dc=com", "carol password 1" + now_code)
+    check("LDAP bind with password+code", c.bind())
+    c.unbind()
+    c = Connection(srv, "uid=carol,ou=users,dc=example,dc=com", "carol password 1")
+    check("LDAP bind with password only is refused", not c.bind())
 finally:
     server.terminate()
     try:
