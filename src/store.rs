@@ -526,6 +526,30 @@ impl Db {
         self.c().query_row("SELECT created FROM signing_keys WHERE kid = ?1", [kid], |r| r.get(0)).optional().map_err(e)
     }
 
+    /// Consistent online copy (works while the server runs). Refuses to overwrite.
+    pub fn backup_to(&self, path: &Path) -> Res<()> {
+        if path.exists() {
+            return Err(format!("{} already exists; refusing to overwrite", path.display()));
+        }
+        let p = path.to_str().ok_or("path is not valid UTF-8")?;
+        self.c().execute("VACUUM INTO ?1", [p]).map_err(e)?;
+        Ok(())
+    }
+
+    /// Checks a backup file before it is allowed to replace live data.
+    pub fn verify_file(path: &Path) -> Res<i64> {
+        let conn = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(e)?;
+        let ok: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).map_err(e)?;
+        if ok != "ok" {
+            return Err(format!("integrity check failed: {ok}"));
+        }
+        let v: i64 = conn.query_row("SELECT COALESCE(MAX(version), 0) FROM schema_version", [], |r| r.get(0)).map_err(|_| "not a Wicket data file".to_string())?;
+        if v as usize > MIGRATIONS.len() {
+            return Err(format!("backup is from a newer version (schema {v}, this build knows {})", MIGRATIONS.len()));
+        }
+        Ok(v)
+    }
+
     pub fn purge_expired(&self, now: i64) -> Res<()> {
         let c = self.c();
         for t in ["auth_codes", "sessions", "access_tokens", "refresh_tokens"] {

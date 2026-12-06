@@ -18,6 +18,8 @@ const USAGE: &str = "usage:
   wicket client list
   wicket saml sp add ENTITY_ID --acs URL [--acs URL...] | --metadata FILE   [--name N] [--name-id persistent|email|username] [--sign assertion|response|both]
   wicket saml sp list              (the IdP metadata is served at <issuer>/saml/metadata)
+  wicket backup FILE               (consistent copy, safe while the server runs; refuses to overwrite)
+  wicket restore FILE [--force]    (stop the server first; checks the file; keeps the old data as wicket.db.before-restore)
   wicket key rotate                (new signing key; published now, signs after 10 minutes)
 defaults: --data ./wicket-data   --listen 127.0.0.1:8080   --ldap-readers ldap-readers
 LDAP is read-only and unencrypted: bind it to loopback or a trusted network only.";
@@ -222,6 +224,34 @@ fn main() {
                 }
                 _ => die(USAGE),
             }
+        }
+        "backup" => {
+            let o = Opts::parse(rest, &[]);
+            let f = o.positional.first().unwrap_or_else(|| die(USAGE));
+            open_db(&o).backup_to(std::path::Path::new(f)).unwrap_or_else(|e| die(&e));
+            println!("backup written to {f}");
+        }
+        "restore" => {
+            let o = Opts::parse(rest, &["force"]);
+            let f = o.positional.first().unwrap_or_else(|| die(USAGE));
+            let v = Db::verify_file(std::path::Path::new(f)).unwrap_or_else(|e| die(&format!("{f}: {e}")));
+            let dir = PathBuf::from(o.get("data").unwrap_or("./wicket-data"));
+            std::fs::create_dir_all(&dir).unwrap_or_else(|e| die(&e.to_string()));
+            let live = dir.join("wicket.db");
+            if live.exists() {
+                if !o.flag("force") {
+                    die("data already exists in the data directory; add --force to replace it (the old file is kept)");
+                }
+                let keep = dir.join("wicket.db.before-restore");
+                std::fs::rename(&live, &keep).unwrap_or_else(|e| die(&format!("cannot keep the old data: {e}")));
+                for ext in ["-wal", "-shm"] {
+                    let _ = std::fs::remove_file(dir.join(format!("wicket.db{ext}")));
+                }
+            }
+            std::fs::copy(f, &live).unwrap_or_else(|e| die(&format!("cannot copy: {e}")));
+            // opening runs any pending migrations, proving the restored file is usable
+            Db::open(&live).unwrap_or_else(|e| die(&format!("restored file does not open: {e}")));
+            println!("restored from {f} (schema {v})");
         }
         "key" if rest.first().map(String::as_str) == Some("rotate") => {
             let o = Opts::parse(&rest[1..], &[]);

@@ -68,3 +68,25 @@ fn schema_v1_data_reaches_the_latest_version() {
     let v: i64 = c.query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0)).unwrap();
     assert_eq!(v, 3);
 }
+
+#[test]
+fn backup_and_restore_roundtrip() {
+    let path = old_file("bk", include_str!("fixtures/v2.sql"));
+    let db = Db::open(&path).unwrap();
+    db.create_group("added-after", 5).unwrap();
+    let out = path.parent().unwrap().join("backup.db");
+    db.backup_to(&out).unwrap();
+    assert!(db.backup_to(&out).is_err(), "must not overwrite an existing backup");
+    // the live database keeps working and the copy is complete and independent
+    db.create_group("later", 6).unwrap();
+    assert_eq!(Db::verify_file(&out).unwrap(), 3);
+    let copy = Db::open(&out).unwrap();
+    let names: Vec<String> = copy.list_groups().unwrap().into_iter().map(|g| g.0).collect();
+    assert_eq!(names, vec!["added-after", "staff"]);
+    // garbage and newer files are refused
+    let junk = path.parent().unwrap().join("junk.db");
+    std::fs::write(&junk, b"this is not a database at all").unwrap();
+    assert!(Db::verify_file(&junk).is_err());
+    let newer = old_file("newer", &format!("{}\nINSERT INTO schema_version VALUES (99);", include_str!("fixtures/v1.sql")));
+    assert!(Db::verify_file(&newer).is_err());
+}
