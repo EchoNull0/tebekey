@@ -49,8 +49,9 @@ def find(*patterns):
 
 
 mod = find("/usr/lib/apache2/modules/mod_auth_mellon.so")
-script = find("/usr/sbin/mellon_create_metadata.sh", "/usr/share/doc/libapache2-mod-auth-mellon/mellon_create_metadata.sh",
-              "/usr/share/doc/libapache2-mod-auth-mellon*/mellon_create_metadata.sh")
+files = subprocess.run(["dpkg", "-L", "libapache2-mod-auth-mellon"], capture_output=True, text=True).stdout.split()
+print("package files:", [f for f in files if "metadata" in f or "bin" in f])
+script = next((f for f in files if "create_metadata" in f and os.path.isfile(f)), None) or find("/usr/sbin/mellon_create_metadata*")
 mods = "/usr/lib/apache2/modules"
 sp_dir = os.path.join(work, "sp")
 os.makedirs(os.path.join(sp_dir, "cgi"))
