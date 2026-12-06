@@ -177,3 +177,43 @@ fn schema_v4_data_opens_and_gets_passkey_tables() {
     );
     assert_eq!(db.take_challenge("ch", "register", 50).unwrap(), None);
 }
+
+#[test]
+fn schema_v5_saml_key_moves_to_the_key_table() {
+    let path = old_file("v5", include_str!("fixtures/v5.sql"));
+    let db = Db::open(&path).unwrap();
+    let keys = db.saml_keys().unwrap();
+    assert_eq!(keys.len(), 1);
+    let k = &keys[0];
+    assert_eq!(
+        (
+            k.id,
+            k.der.as_slice(),
+            k.cert.as_slice(),
+            k.created,
+            k.active_from
+        ),
+        (
+            1,
+            &[1u8, 2, 3, 4, 5][..],
+            &[0x0au8, 0x0b, 0x0c][..],
+            1234,
+            1234
+        )
+    );
+    // the old table is gone and a second key can be added
+    let c = Connection::open(&path).unwrap();
+    let old: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'saml_signing'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(old, 0);
+    assert_eq!(db.add_saml_key(&[9], &[8], 2000, 3000).unwrap(), 2);
+    assert_eq!(db.saml_keys().unwrap().len(), 2);
+    // passkeys from v5 are untouched
+    db.add_passkey("c", "u1", &[4u8; 65], 0, "laptop", 5)
+        .unwrap();
+}

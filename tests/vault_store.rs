@@ -43,7 +43,7 @@ fn secrets_are_encrypted_on_disk_and_everything_still_works() {
     drop(p);
     for sql in [
         "SELECT der FROM signing_keys",
-        "SELECT der FROM saml_signing",
+        "SELECT der FROM saml_keys",
         "SELECT secret FROM user_totp",
     ] {
         let v = raw(&path, sql);

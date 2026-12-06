@@ -45,6 +45,11 @@ const MIGRATIONS: &[&str] = &[
                             created INTEGER NOT NULL, last_used INTEGER);
      CREATE INDEX passkeys_user ON passkeys (user_id);
      CREATE TABLE webauthn_challenges (challenge TEXT PRIMARY KEY, user_id TEXT, kind TEXT NOT NULL, expires INTEGER NOT NULL);",
+    // 6: several SAML signing keys (rotation). Row 1 keeps its id, so its sealed form stays valid.
+    "CREATE TABLE saml_keys (id INTEGER PRIMARY KEY AUTOINCREMENT, der BLOB NOT NULL, cert BLOB NOT NULL,
+                             created INTEGER NOT NULL, active_from INTEGER NOT NULL);
+     INSERT INTO saml_keys (id, der, cert, created, active_from) SELECT id, der, cert, created, created FROM saml_signing;
+     DROP TABLE saml_signing;",
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -52,6 +57,15 @@ pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 pub struct Db {
     conn: Mutex<Connection>,
     vault: Option<crate::vault::Vault>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SamlKey {
+    pub id: i64,
+    pub der: Vec<u8>,
+    pub cert: Vec<u8>,
+    pub created: i64,
+    pub active_from: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -222,7 +236,7 @@ impl Db {
         let mut n = 0;
         let jobs: [(&str, &str, &str, &str); 3] = [
             ("signing_keys", "der", "kid", "signing_keys:der:"),
-            ("saml_signing", "der", "id", "saml_signing:der:"),
+            ("saml_keys", "der", "id", "saml_signing:der:"),
             ("user_totp", "secret", "user_id", "user_totp:secret:"),
         ];
         for (table, col, idcol, prefix) in jobs {
@@ -644,32 +658,100 @@ impl Db {
         Ok(())
     }
 
-    pub fn saml_key(&self) -> Res<Option<(Vec<u8>, Vec<u8>)>> {
-        let row: Option<(Vec<u8>, Vec<u8>)> = self
-            .c()
-            .query_row("SELECT der, cert FROM saml_signing WHERE id = 1", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
+    /// Every SAML signing key, oldest first.
+    pub fn saml_keys(&self) -> Res<Vec<SamlKey>> {
+        let sealed: Vec<SamlKey> = {
+            let c = self.c();
+            let mut st = c
+                .prepare("SELECT id, der, cert, created, active_from FROM saml_keys ORDER BY id")
+                .map_err(e)?;
+            st.query_map([], |r| {
+                Ok(SamlKey {
+                    id: r.get(0)?,
+                    der: r.get(1)?,
+                    cert: r.get(2)?,
+                    created: r.get(3)?,
+                    active_from: r.get(4)?,
+                })
             })
-            .optional()
-            .map_err(e)?;
-        row.map(|(der, cert)| Ok((self.open_secret("saml_signing:der:1", &der)?, cert)))
-            .transpose()
+            .map_err(e)?
+            .collect::<Result<_, _>>()
+            .map_err(e)?
+        };
+        sealed
+            .into_iter()
+            .map(|mut k| {
+                k.der = self.open_secret(&format!("saml_signing:der:{}", k.id), &k.der)?;
+                Ok(k)
+            })
+            .collect()
     }
 
-    /// Stores the key unless one is already there; returns whichever is stored.
-    pub fn set_saml_key(&self, der: &[u8], cert: &[u8], now: i64) -> Res<(Vec<u8>, Vec<u8>)> {
-        let c = self.c();
-        c.execute(
-            "INSERT OR IGNORE INTO saml_signing (id, der, cert, created) VALUES (1, ?1, ?2, ?3)",
-            params![self.seal("saml_signing:der:1", der), cert, now],
+    /// Adds a key that starts signing at `active_from`; returns its id. The
+    /// sealed form is bound to the row id, so it is written after the insert.
+    pub fn add_saml_key(&self, der: &[u8], cert: &[u8], now: i64, active_from: i64) -> Res<i64> {
+        let mut c = self.c();
+        let tx = c.transaction().map_err(e)?;
+        tx.execute(
+            "INSERT INTO saml_keys (der, cert, created, active_from) VALUES (x'', ?1, ?2, ?3)",
+            params![cert, now, active_from],
         )
         .map_err(e)?;
-        let (stored, cert): (Vec<u8>, Vec<u8>) = c
-            .query_row("SELECT der, cert FROM saml_signing WHERE id = 1", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "UPDATE saml_keys SET der = ?1 WHERE id = ?2",
+            params![self.seal(&format!("saml_signing:der:{id}"), der), id],
+        )
+        .map_err(e)?;
+        tx.commit().map_err(e)?;
+        Ok(id)
+    }
+
+    /// Adds the first key unless one exists (two servers starting at once
+    /// must not each make one). Returns false when a key was already there.
+    pub fn add_first_saml_key(&self, der: &[u8], cert: &[u8], now: i64) -> Res<bool> {
+        let mut c = self.c();
+        let tx = c.transaction().map_err(e)?;
+        let n: i64 = tx
+            .query_row("SELECT COUNT(*) FROM saml_keys", [], |r| r.get(0))
             .map_err(e)?;
-        Ok((self.open_secret("saml_signing:der:1", &stored)?, cert))
+        if n > 0 {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO saml_keys (der, cert, created, active_from) VALUES (x'', ?1, ?2, ?2)",
+            params![cert, now],
+        )
+        .map_err(e)?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "UPDATE saml_keys SET der = ?1 WHERE id = ?2",
+            params![self.seal(&format!("saml_signing:der:{id}"), der), id],
+        )
+        .map_err(e)?;
+        tx.commit().map_err(e)?;
+        Ok(true)
+    }
+
+    /// Deletes the keys that no longer sign and are not waiting to start:
+    /// everything older than the key signing at `now`. Returns how many.
+    pub fn prune_saml_keys(&self, now: i64) -> Res<usize> {
+        let keep: Option<i64> = self
+            .c()
+            .query_row(
+                "SELECT id FROM saml_keys WHERE active_from <= ?1 ORDER BY active_from DESC, id DESC LIMIT 1",
+                [now],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(e)?;
+        let Some(keep) = keep else { return Ok(0) };
+        self.c()
+            .execute(
+                "DELETE FROM saml_keys WHERE id < ?1 AND active_from <= ?2",
+                params![keep, now],
+            )
+            .map_err(e)
     }
 
     pub fn create_sp(&self, sp: &ServiceProvider, now: i64) -> Res<()> {

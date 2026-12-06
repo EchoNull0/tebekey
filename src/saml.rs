@@ -139,14 +139,15 @@ pub struct Identity {
     pub cert: Vec<u8>,
 }
 
+/// The key that signs at `now`: the newest one whose start time has come.
+fn signing_key(keys: &[crate::store::SamlKey], now: i64) -> Option<&crate::store::SamlKey> {
+    keys.iter()
+        .filter(|k| k.active_from <= now)
+        .max_by_key(|k| (k.active_from, k.id))
+}
+
 impl Provider {
-    fn saml_identity(&self) -> Result<Identity, String> {
-        if let Some((der, cert)) = self.db.saml_key()? {
-            return Ok(Identity {
-                key: SigningKeyPair::from_der("saml".into(), &der)?,
-                cert,
-            });
-        }
+    fn new_saml_key(&self) -> (SigningKeyPair, Vec<u8>) {
         let key = SigningKeyPair::generate("saml".into());
         let host = self
             .issuer
@@ -157,11 +158,58 @@ impl Provider {
             .next()
             .unwrap_or("tebekey");
         let cert = self_signed_cert(&key, &format!("Tebekey SAML signing ({host})"), self.now());
-        let (der, cert) = self.db.set_saml_key(&key.to_der(), &cert, self.now())?;
+        (key, cert)
+    }
+
+    fn saml_identity(&self) -> Result<Identity, String> {
+        let now = self.now();
+        let mut keys = self.db.saml_keys()?;
+        if keys.is_empty() {
+            let (key, cert) = self.new_saml_key();
+            self.db.add_first_saml_key(&key.to_der(), &cert, now)?;
+            keys = self.db.saml_keys()?; // whichever won, if two servers raced
+        }
+        let k = signing_key(&keys, now).ok_or("no SAML signing key is active yet")?;
         Ok(Identity {
-            key: SigningKeyPair::from_der("saml".into(), &der)?,
-            cert,
+            key: SigningKeyPair::from_der("saml".into(), &k.der)?,
+            cert: k.cert.clone(),
         })
+    }
+
+    /// Adds a new SAML signing key. It is published in the metadata at once
+    /// and starts signing after `delay` seconds, so service providers that
+    /// refresh the metadata on a schedule have time to learn it.
+    pub fn rotate_saml_key(&self, delay: i64) -> Result<i64, String> {
+        self.saml_identity()?; // make sure there is a first key
+        let now = self.now();
+        let (key, cert) = self.new_saml_key();
+        self.db.add_saml_key(&key.to_der(), &cert, now, now + delay)
+    }
+
+    /// Removes SAML keys older than the one signing now. Do this after
+    /// service providers have the new certificate.
+    pub fn prune_saml_keys(&self) -> Result<usize, String> {
+        self.db.prune_saml_keys(self.now())
+    }
+
+    /// One line per key for the CLI.
+    pub fn saml_key_report(&self) -> Result<Vec<String>, String> {
+        let now = self.now();
+        let keys = self.db.saml_keys()?;
+        let active = signing_key(&keys, now).map(|k| k.id);
+        Ok(keys
+            .iter()
+            .map(|k| {
+                let state = if Some(k.id) == active {
+                    "signing".to_string()
+                } else if k.active_from > now {
+                    format!("starts signing in {}s", k.active_from - now)
+                } else {
+                    "superseded (still published)".to_string()
+                };
+                format!("key {}  created {}  {}", k.id, iso8601(k.created), state)
+            })
+            .collect())
     }
 
     /// Creates the SAML signing key now (the CLI calls this when a service provider is added).
@@ -174,21 +222,34 @@ impl Provider {
     }
 
     pub(crate) fn saml_metadata(&self) -> Response {
-        let Ok(id) = self.saml_identity() else {
+        let (Ok(_), Ok(keys)) = (self.saml_identity(), self.db.saml_keys()) else {
             return error_page("The SAML signing key is not available.");
         };
+        // the signing key first, then the ones waiting to start or still published
+        let now = self.now();
+        let active = signing_key(&keys, now).map(|k| k.id);
+        let mut ordered: Vec<&crate::store::SamlKey> = keys.iter().collect();
+        ordered.sort_by_key(|k| (Some(k.id) != active, std::cmp::Reverse(k.id)));
+        let descriptors: String = ordered
+            .iter()
+            .map(|k| {
+                format!(
+                    "<md:KeyDescriptor use=\"signing\"><ds:KeyInfo xmlns:ds=\"{NS_DS}\"><ds:X509Data><ds:X509Certificate>{}</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor>",
+                    STANDARD.encode(&k.cert)
+                )
+            })
+            .collect();
         let sso = format!("{}/saml/sso", self.issuer);
         let xml = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
              <md:EntityDescriptor xmlns:md=\"{NS_MD}\" entityID=\"{eid}\">\
              <md:IDPSSODescriptor WantAuthnRequestsSigned=\"false\" protocolSupportEnumeration=\"{NS_SAMLP}\">\
-             <md:KeyDescriptor use=\"signing\"><ds:KeyInfo xmlns:ds=\"{NS_DS}\"><ds:X509Data><ds:X509Certificate>{cert}</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor>\
+             {descriptors}\
              <md:NameIDFormat>{NAMEID_PERSISTENT}</md:NameIDFormat><md:NameIDFormat>{NAMEID_EMAIL}</md:NameIDFormat>\
              <md:SingleSignOnService Binding=\"{BINDING_REDIRECT}\" Location=\"{sso}\"/>\
              <md:SingleSignOnService Binding=\"{BINDING_POST}\" Location=\"{sso}\"/>\
              </md:IDPSSODescriptor></md:EntityDescriptor>",
             eid = attr(&self.idp_entity_id()),
-            cert = STANDARD.encode(&id.cert),
             sso = attr(&sso),
         );
         let mut r = Response::new(200, "application/samlmetadata+xml", xml);

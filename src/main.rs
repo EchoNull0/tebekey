@@ -19,6 +19,7 @@ const USAGE: &str = "usage:
   tebekey client add ID --redirect URI [--redirect URI...] [--post-logout URI...] [--name N] [--public]
   tebekey client list
   tebekey saml sp add ENTITY_ID --acs URL [--acs URL...] | --metadata FILE   [--name N] [--name-id persistent|email|username] [--sign assertion|response|both]
+  tebekey saml key list|rotate [--delay 3d]|prune --issuer URL   (SAML signing key rotation: the new certificate is published at once and signs after the delay)
   tebekey saml sp list              (the IdP metadata is served at <issuer>/saml/metadata)
   tebekey backup FILE               (consistent copy, safe while the server runs; refuses to overwrite)
   tebekey restore FILE [--force]    (stop the server first; checks the file; keeps the old data as tebekey.db.before-restore)
@@ -333,6 +334,43 @@ fn main() {
                         _ => die(USAGE),
                     }
                     println!("ok");
+                }
+                _ => die(USAGE),
+            }
+        }
+        #[cfg(feature = "saml")]
+        "saml" if rest.first().map(String::as_str) == Some("key") => {
+            let sub = rest
+                .get(1)
+                .map(String::as_str)
+                .unwrap_or_else(|| die(USAGE));
+            let o = Opts::parse(rest.get(2..).unwrap_or(&[]), &[]);
+            let issuer = o
+                .get("issuer")
+                .unwrap_or_else(|| die("--issuer is required (the same URL the server uses)"));
+            let p = Provider::new(open_db(&o), issuer).unwrap_or_else(|e| die(&e));
+            match sub {
+                "list" => {
+                    p.ensure_saml_identity().unwrap_or_else(|e| die(&e));
+                    for l in p.saml_key_report().unwrap_or_else(|e| die(&e)) {
+                        println!("{l}");
+                    }
+                }
+                "rotate" => {
+                    let delay = o
+                        .get("delay")
+                        .map(|v| {
+                            parse_duration(v).unwrap_or_else(|e| die(&format!("--delay: {e}")))
+                        })
+                        .unwrap_or(3 * 86_400);
+                    let id = p.rotate_saml_key(delay).unwrap_or_else(|e| die(&e));
+                    println!(
+                        "new SAML key {id}: published in the metadata now, signs after {delay} s. Service providers must load the new metadata (or certificate) before then. Run `saml key prune` afterwards."
+                    );
+                }
+                "prune" => {
+                    let n = p.prune_saml_keys().unwrap_or_else(|e| die(&e));
+                    println!("removed {n} superseded key(s)");
                 }
                 _ => die(USAGE),
             }

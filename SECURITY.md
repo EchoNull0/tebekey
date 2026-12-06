@@ -49,8 +49,11 @@ vulnerability, write to company@tebek.net.
    authenticator allow-listing. Adding a passkey needs a session plus the
    password (not the TOTP code).
 6. **SAML:** unsigned AuthnRequests are accepted (the response only ever goes
-   to a registered ACS URL); no single logout; one signing key with a 20-year
-   self-signed certificate and no rotation command yet.
+   to a registered ACS URL); no single logout; the signing certificate is
+   self-signed with a 20-year validity. `saml key rotate --issuer URL [--delay 3d]`
+   adds a key that is published in the metadata at once and signs after the
+   delay; service providers that only read the metadata once must be updated by
+   hand before then. `saml key prune` removes superseded keys afterwards.
 7. **RSA is a pure-Rust implementation** (`rsa` crate) whose own documentation
    warns about timing side channels; signing happens server-side only.
 8. **Not certified and not field-tested:** no OpenID conformance certification;

@@ -588,3 +588,82 @@ fn fuzz_authn_parser_never_panics() {
         let _ = decode_authn_request(&STANDARD.encode(&junk), false);
     }
 }
+
+fn metadata_certs(p: &Provider) -> Vec<String> {
+    let xml = body(&p.handle(&get("/saml/metadata", "", None)));
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    doc.descendants()
+        .filter(|n| n.tag_name().name() == "X509Certificate")
+        .map(|n| n.text().unwrap().to_string())
+        .collect()
+}
+
+/// The certificate the response was signed with (carried in its KeyInfo).
+fn signing_cert(p: &Provider, id: &str) -> String {
+    let xml = authn_xml(id, &format!(" AssertionConsumerServiceURL=\"{ACS}\""));
+    let (page, _) = login(p, &xml, "r");
+    let resp = response_xml(&page);
+    let doc = roxmltree::Document::parse(&resp).unwrap();
+    doc.descendants()
+        .find(|n| n.tag_name().name() == "X509Certificate")
+        .unwrap()
+        .text()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn key_rotation_publishes_first_and_signs_after_the_delay() {
+    let p = setup();
+    let old = metadata_certs(&p);
+    assert_eq!(old.len(), 1);
+    assert_eq!(signing_cert(&p, "_a"), old[0]);
+
+    let id = p.rotate_saml_key(1000).unwrap();
+    assert_eq!(id, 2);
+    let both = metadata_certs(&p);
+    assert_eq!(both.len(), 2, "the new certificate is published at once");
+    assert_eq!(both[0], old[0], "the key still signing is listed first");
+    let new = both[1].clone();
+    assert_ne!(new, old[0]);
+    // until the delay has passed, responses still carry the old key
+    assert_eq!(signing_cert(&p, "_b"), old[0]);
+    assert_eq!(p.prune_saml_keys().unwrap(), 0, "nothing is superseded yet");
+    assert_eq!(metadata_certs(&p).len(), 2);
+
+    p.advance_clock(1001);
+    assert_eq!(signing_cert(&p, "_c"), new);
+    assert_eq!(
+        metadata_certs(&p)[0],
+        new,
+        "the signing key moves to the front"
+    );
+    assert_eq!(
+        metadata_certs(&p).len(),
+        2,
+        "the old one is still published"
+    );
+    // prune drops the superseded key and keeps signing
+    assert_eq!(p.prune_saml_keys().unwrap(), 1);
+    assert_eq!(metadata_certs(&p), vec![new.clone()]);
+    assert_eq!(signing_cert(&p, "_d"), new);
+    let report = p.saml_key_report().unwrap();
+    assert_eq!(report.len(), 1);
+    assert!(report[0].contains("signing"));
+}
+
+#[test]
+fn rotating_twice_before_the_first_starts_keeps_the_newest_started_key() {
+    let p = setup();
+    let first = metadata_certs(&p)[0].clone();
+    p.rotate_saml_key(100).unwrap();
+    p.rotate_saml_key(200).unwrap();
+    assert_eq!(metadata_certs(&p).len(), 3);
+    p.advance_clock(150);
+    // key 2 has started, key 3 has not
+    assert_ne!(signing_cert(&p, "_e"), first);
+    p.advance_clock(100);
+    let last = metadata_certs(&p)[0].clone();
+    assert_eq!(signing_cert(&p, "_f"), last);
+    assert_eq!(p.prune_saml_keys().unwrap(), 2);
+}
