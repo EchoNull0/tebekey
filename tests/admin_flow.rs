@@ -706,3 +706,58 @@ fn audit_log_is_trimmed() {
     assert_eq!(total, 20);
     assert_eq!(rows[0].ts, 49, "the newest rows are kept");
 }
+
+#[test]
+fn an_administrator_sees_and_ends_a_users_sessions() {
+    let p = setup();
+    let s = sign_in(&p, "alice");
+    p.db.insert_session_from(
+        "bob-s1",
+        "id-bob",
+        p.now(),
+        p.now() + 3600,
+        Some("203.0.113.7"),
+    )
+    .unwrap();
+    p.db.insert_session_from("bob-s2", "id-bob", p.now(), p.now() + 3600, None)
+        .unwrap();
+    p.db.insert_refresh(
+        "rt-bob",
+        &tebekey::store::RefreshToken {
+            family: "fam-b".into(),
+            client_id: "web".into(),
+            user_id: "id-bob".into(),
+            scope: "openid".into(),
+            auth_time: 0,
+        },
+        p.now() + 3600,
+    )
+    .unwrap();
+    let page = body(&s.get(&p, "/admin/users/view", "u=bob"));
+    assert!(page.contains("203.0.113.7") && page.contains("an unknown address"));
+    assert!(page.contains(">web<") || page.contains("web (renews"));
+    s.post(
+        &p,
+        "/admin/users/session-revoke",
+        &[("u", "bob"), ("sid", "bob-s1")],
+    );
+    assert!(p.db.session("bob-s1", 1).unwrap().is_none());
+    assert!(p.db.session("bob-s2", 1).unwrap().is_some());
+    // a session of someone else cannot be ended through another user's page
+    let r = s.post(
+        &p,
+        "/admin/users/session-revoke",
+        &[("u", "alice"), ("sid", "bob-s2")],
+    );
+    assert!(location(&r).contains("err="));
+    assert!(p.db.session("bob-s2", 1).unwrap().is_some());
+    s.post(
+        &p,
+        "/admin/users/app-revoke",
+        &[("u", "bob"), ("family", "fam-b")],
+    );
+    assert!(matches!(
+        p.db.use_refresh("rt-bob", 1, &|_| true).unwrap(),
+        tebekey::store::RefreshLookup::NotFound
+    ));
+}

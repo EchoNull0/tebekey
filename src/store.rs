@@ -57,10 +57,12 @@ const MIGRATIONS: &[&str] = &[
     // 8: an authenticator-app secret waiting for its first valid code (self-service enrolment)
     "CREATE TABLE totp_pending (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
                                 secret BLOB NOT NULL, expires INTEGER NOT NULL);",
+    // 9: where a web session was started (shown to the user and the administrator)
+    "ALTER TABLE sessions ADD COLUMN ip TEXT;",
 ];
 
 mod admin_ops;
-pub use admin_ops::{AuditEntry, UserCounts};
+pub use admin_ops::{AuditEntry, SessionInfo, UserCounts};
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -444,10 +446,22 @@ impl Db {
         auth_time: i64,
         expires: i64,
     ) -> Res<()> {
+        self.insert_session_from(hash, user_id, auth_time, expires, None)
+    }
+
+    /// Like `insert_session`, remembering the client address for the session list.
+    pub fn insert_session_from(
+        &self,
+        hash: &str,
+        user_id: &str,
+        auth_time: i64,
+        expires: i64,
+        ip: Option<&str>,
+    ) -> Res<()> {
         self.c()
             .execute(
-                "INSERT INTO sessions (hash, user_id, auth_time, expires) VALUES (?1, ?2, ?3, ?4)",
-                params![hash, user_id, auth_time, expires],
+                "INSERT INTO sessions (hash, user_id, auth_time, expires, ip) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![hash, user_id, auth_time, expires, ip],
             )
             .map_err(e)?;
         Ok(())

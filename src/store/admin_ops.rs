@@ -12,6 +12,14 @@ pub struct AuditEntry {
     pub detail: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct SessionInfo {
+    pub id: String,
+    pub auth_time: i64,
+    pub expires: i64,
+    pub ip: Option<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct UserCounts {
     pub users: i64,
@@ -480,5 +488,65 @@ impl Db {
             .execute("DELETE FROM totp_pending WHERE user_id = ?1", [user_id])
             .map_err(e)?;
         Ok(())
+    }
+
+    // ---- sessions and connected applications of a user ----
+
+    /// Live web sessions, newest first. `id` is the stored hash of the
+    /// session token: it identifies the session without allowing its use.
+    pub fn sessions_of(&self, user_id: &str, now: i64) -> Res<Vec<SessionInfo>> {
+        let c = self.c();
+        let mut st = c
+            .prepare("SELECT hash, auth_time, expires, ip FROM sessions WHERE user_id = ?1 AND expires > ?2 ORDER BY auth_time DESC, hash")
+            .map_err(e)?;
+        let rows = st
+            .query_map(params![user_id, now], |r| {
+                Ok(SessionInfo {
+                    id: r.get(0)?,
+                    auth_time: r.get(1)?,
+                    expires: r.get(2)?,
+                    ip: r.get(3)?,
+                })
+            })
+            .map_err(e)?;
+        rows.collect::<Result<_, _>>().map_err(e)
+    }
+
+    /// Ends one session of the user; false if it was not theirs or is gone.
+    pub fn delete_session_of(&self, user_id: &str, id: &str) -> Res<bool> {
+        let n = self
+            .c()
+            .execute(
+                "DELETE FROM sessions WHERE hash = ?1 AND user_id = ?2",
+                params![id, user_id],
+            )
+            .map_err(e)?;
+        Ok(n > 0)
+    }
+
+    /// Applications holding refresh tokens for the user: (family, client id, expires).
+    pub fn connected_apps(&self, user_id: &str, now: i64) -> Res<Vec<(String, String, i64)>> {
+        let c = self.c();
+        let mut st = c
+            .prepare("SELECT family, client_id, MAX(expires) FROM refresh_tokens WHERE user_id = ?1 AND used = 0 AND expires > ?2 GROUP BY family, client_id ORDER BY client_id")
+            .map_err(e)?;
+        let rows = st
+            .query_map(params![user_id, now], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .map_err(e)?;
+        rows.collect::<Result<_, _>>().map_err(e)
+    }
+
+    /// Ends one refresh-token family of the user (all its tokens).
+    pub fn revoke_family_of(&self, user_id: &str, family: &str) -> Res<bool> {
+        let n = self
+            .c()
+            .execute(
+                "DELETE FROM refresh_tokens WHERE family = ?1 AND user_id = ?2",
+                params![family, user_id],
+            )
+            .map_err(e)?;
+        Ok(n > 0)
     }
 }

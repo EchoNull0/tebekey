@@ -364,11 +364,12 @@ impl Provider {
             let token = random_token();
             if self
                 .db
-                .insert_session(
+                .insert_session_from(
                     &token_hash(&token),
                     &user.id,
                     now,
                     now + self.lifetimes.session,
+                    req.client_ip.as_deref(),
                 )
                 .is_err()
             {

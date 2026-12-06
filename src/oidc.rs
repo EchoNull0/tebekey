@@ -286,6 +286,8 @@ impl Provider {
             ("POST", "/account/totp/start") => self.account_totp_start(req),
             ("POST", "/account/totp/confirm") => self.account_totp_confirm(req),
             ("POST", "/account/totp/disable") => self.account_totp_disable(req),
+            ("POST", "/account/session/revoke") => self.account_session_revoke(req),
+            ("POST", "/account/app/revoke") => self.account_app_revoke(req),
             ("POST", "/account/signout-everywhere") => self.account_signout_everywhere(req),
             ("POST", "/account/passkey/begin") => self.passkey_register_begin(req),
             ("POST", "/account/passkey/finish") => self.passkey_register_finish(req),
@@ -508,11 +510,12 @@ impl Provider {
         let session_token = random_token();
         if self
             .db
-            .insert_session(
+            .insert_session_from(
                 &token_hash(&session_token),
                 &user.id,
                 now,
                 now + self.lifetimes.session,
+                req.client_ip.as_deref(),
             )
             .is_err()
         {

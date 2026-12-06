@@ -349,3 +349,102 @@ fn wrong_passwords_on_the_account_page_count_toward_the_lockout() {
         Err(AuthFailure::Locked)
     ));
 }
+
+fn sign_in_from(p: &Provider, ip: &str) -> Me {
+    let page = p.handle(&rq("GET", "/account", "", "", ""));
+    let csrf = set_cookie(&page, "wk_csrf").unwrap();
+    let mut r = rq(
+        "POST",
+        "/account",
+        "",
+        &format!("wk_csrf={csrf}"),
+        &format!("csrf={csrf}&username=alice&password={}", percent_encode(PW)),
+    );
+    r.client_ip = Some(ip.into());
+    let r = p.handle(&r);
+    assert_eq!(r.status, 303);
+    reload(p, &set_cookie(&r, "wk_session").unwrap())
+}
+
+fn account_page(p: &Provider, me: &Me) -> String {
+    body(&p.handle(&rq("GET", "/account", "", &me.cookie(), "")))
+}
+
+fn sid_of(_p: &Provider, me: &Me) -> String {
+    token_hash(&me.session)
+}
+
+#[test]
+fn sessions_are_listed_and_can_be_ended_one_by_one() {
+    let p = setup();
+    let laptop = sign_in_from(&p, "198.51.100.10");
+    let phone = sign_in_from(&p, "203.0.113.20");
+    let page = account_page(&p, &laptop);
+    assert!(page.contains("198.51.100.10") && page.contains("203.0.113.20"));
+    assert_eq!(page.matches("(this session)").count(), 1);
+    // end the phone from the laptop
+    let r = laptop.post(
+        &p,
+        "/account/session/revoke",
+        &[("sid", &sid_of(&p, &phone))],
+    );
+    assert!(flash(&r).contains("msg="), "{}", flash(&r));
+    assert!(
+        account_page(&p, &phone).contains("name=\"password\""),
+        "the phone is signed out"
+    );
+    assert!(!account_page(&p, &laptop).contains("203.0.113.20"));
+    // a session id of someone else's is no use
+    p.db.create_user("id-bob", "bob", "h", None, None, 0)
+        .unwrap();
+    p.db.insert_session("bob-session", "id-bob", 0, i64::MAX)
+        .unwrap();
+    let r = laptop.post(&p, "/account/session/revoke", &[("sid", "bob-session")]);
+    assert!(flash(&r).contains("err="));
+    assert!(p.db.session("bob-session", 1).unwrap().is_some());
+    // ending your own session signs you out
+    let r = laptop.post(
+        &p,
+        "/account/session/revoke",
+        &[("sid", &sid_of(&p, &laptop))],
+    );
+    assert_eq!(r.status, 303);
+    assert!(account_page(&p, &laptop).contains("name=\"password\""));
+}
+
+#[test]
+fn connected_applications_can_be_disconnected() {
+    let p = setup();
+    p.db.create_client(
+        &tebekey::store::Client {
+            client_id: "wiki".into(),
+            secret_hash: None,
+            name: "Team wiki".into(),
+            redirect_uris: vec!["https://wiki.example.test/cb".into()],
+            post_logout_uris: vec![],
+        },
+        0,
+    )
+    .unwrap();
+    let rt = |family: &str| tebekey::store::RefreshToken {
+        family: family.into(),
+        client_id: "wiki".into(),
+        user_id: "id-alice".into(),
+        scope: "openid offline_access".into(),
+        auth_time: 0,
+    };
+    p.db.insert_refresh("h1", &rt("fam-1"), p.now() + 1000)
+        .unwrap();
+    let me = sign_in(&p, PW);
+    let page = account_page(&p, &me);
+    assert!(page.contains("Team wiki"));
+    let r = me.post(&p, "/account/app/revoke", &[("family", "fam-1")]);
+    assert!(flash(&r).contains("msg="));
+    assert!(matches!(
+        p.db.use_refresh("h1", 1, &|_| true).unwrap(),
+        tebekey::store::RefreshLookup::NotFound
+    ));
+    assert!(!account_page(&p, &me).contains("Team wiki"));
+    let r = me.post(&p, "/account/app/revoke", &[("family", "fam-1")]);
+    assert!(flash(&r).contains("err="), "already gone");
+}

@@ -248,3 +248,22 @@ fn schema_v7_data_opens_and_gets_pending_totp() {
     assert_eq!(db.totp_pending("u1", 50).unwrap().unwrap(), vec![3u8; 20]);
     assert!(db.totp_pending("u1", 100).unwrap().is_none());
 }
+
+#[test]
+fn schema_v8_sessions_gain_an_address() {
+    let path = old_file("v8", include_str!("fixtures/v8.sql"));
+    let db = Db::open(&path).unwrap();
+    // the pending secret written by the old version is still there
+    assert_eq!(db.totp_pending("u1", 5).unwrap().unwrap(), vec![9u8; 20]);
+    // the session the old version stored shows up without an address
+    let sessions = db.sessions_of("u1", 5000).unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].ip, None);
+    // new sessions record theirs
+    db.insert_session_from("s2", "u1", 10, 99999, Some("203.0.113.1"))
+        .unwrap();
+    let all = db.sessions_of("u1", 5000).unwrap();
+    assert!(all.iter().any(|s| s.ip.as_deref() == Some("203.0.113.1")));
+    assert!(db.delete_session_of("u1", "s2").unwrap());
+    assert!(!db.delete_session_of("someone-else", "sess-hash").unwrap());
+}

@@ -99,11 +99,12 @@ impl Provider {
         let (now, token) = (self.now(), random_token());
         if self
             .db
-            .insert_session(
+            .insert_session_from(
                 &token_hash(&token),
                 &user.id,
                 now,
                 now + self.lifetimes.session,
+                req.client_ip.as_deref(),
             )
             .is_err()
         {
@@ -253,5 +254,105 @@ impl Provider {
             page("Signed out", "<h1>Signed out everywhere</h1><p>Every session and token of this account has ended.</p>"),
         )
         .with_header("set-cookie", self.cookie("wk_session", "", 0))
+    }
+
+    pub(crate) fn account_session_revoke(&self, req: &Request) -> Response {
+        let (user, f) = match self.account_form(req) {
+            Ok(x) => x,
+            Err(r) => return r,
+        };
+        let id = get(&f, "sid");
+        if !self.db.delete_session_of(&user.id, id).unwrap_or(false) {
+            return back("That session is already gone.", false);
+        }
+        self.audit("account.session_ended", &user.username, "");
+        let own =
+            cookie_value(req.cookie.as_deref(), "wk_session").is_some_and(|t| token_hash(&t) == id);
+        if own {
+            return Response::redirect(303, "/account")
+                .with_header("set-cookie", self.cookie("wk_session", "", 0));
+        }
+        back("Session ended.", true)
+    }
+
+    pub(crate) fn account_app_revoke(&self, req: &Request) -> Response {
+        let (user, f) = match self.account_form(req) {
+            Ok(x) => x,
+            Err(r) => return r,
+        };
+        if !self
+            .db
+            .revoke_family_of(&user.id, get(&f, "family"))
+            .unwrap_or(false)
+        {
+            return back("That application was already disconnected.", false);
+        }
+        self.audit("account.app_disconnected", &user.username, "");
+        back("Application disconnected: its refresh tokens ended.", true)
+    }
+
+    /// The "Sessions" and "Connected applications" lists for the account page.
+    pub(crate) fn account_sessions_html(&self, user: &User, req: &Request, csrf: &str) -> String {
+        let now = self.now();
+        let own = cookie_value(req.cookie.as_deref(), "wk_session").map(|t| token_hash(&t));
+        let post = |action: &str, name: &str, value: &str, button: &str| {
+            format!(
+                "<form method=\"post\" action=\"{action}\" style=\"display:inline\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"{name}\" value=\"{}\"><button type=\"submit\">{button}</button></form>",
+                html_escape(csrf),
+                html_escape(value)
+            )
+        };
+        let sessions: String = self
+            .db
+            .sessions_of(&user.id, now)
+            .unwrap_or_default()
+            .iter()
+            .map(|s| {
+                format!(
+                    "<li>Signed in {} from {}{} {}</li>",
+                    iso8601(s.auth_time),
+                    html_escape(s.ip.as_deref().unwrap_or("an unknown address")),
+                    if Some(&s.id) == own.as_ref() {
+                        " (this session)"
+                    } else {
+                        ""
+                    },
+                    post("/account/session/revoke", "sid", &s.id, "End"),
+                )
+            })
+            .collect();
+        let apps: String = self
+            .db
+            .connected_apps(&user.id, now)
+            .unwrap_or_default()
+            .iter()
+            .map(|(family, client, expires)| {
+                let name = self
+                    .db
+                    .client(client)
+                    .ok()
+                    .flatten()
+                    .map_or(client.clone(), |c| c.name);
+                format!(
+                    "<li>{} (access renews until {}) {}</li>",
+                    html_escape(&name),
+                    iso8601(*expires),
+                    post("/account/app/revoke", "family", family, "Disconnect"),
+                )
+            })
+            .collect();
+        format!(
+            "<h2>Sessions</h2><ul>{}</ul><h2>Connected applications</h2><ul>{}</ul>",
+            if sessions.is_empty() {
+                "<li>None.</li>".to_string()
+            } else {
+                sessions
+            },
+            if apps.is_empty() {
+                "<li>None.</li>".to_string()
+            } else {
+                apps
+            },
+        )
     }
 }

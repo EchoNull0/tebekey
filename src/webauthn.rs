@@ -411,6 +411,7 @@ impl Provider {
             "Change password",
         );
         let signout_all = post("/account/signout-everywhere", "", "Sign out everywhere");
+        let sessions_html = self.account_sessions_html(&user, req, &csrf);
         let body = format!(
             "<div id=\"account\" data-csrf=\"{csrf}\"><h1>{name}</h1><p>Signed in as {uname}. Second factor (authenticator app): {totp}.</p>{flash}\
              <h2>Password</h2>{password_section}\
@@ -419,7 +420,7 @@ impl Provider {
              <input id=\"passkey-name\" placeholder=\"Name (e.g. laptop)\" maxlength=\"64\">\
              <input id=\"passkey-password\" type=\"password\" placeholder=\"Current password\" autocomplete=\"current-password\">\
              <button type=\"button\" id=\"passkey-register\">Add a passkey</button><p id=\"passkey-msg\" class=\"err\"></p>\
-             <h2>Sessions</h2>{signout_all}<p><a href=\"/logout\">Sign out</a></p></div><script src=\"/static/webauthn.js\" defer></script>",
+             {sessions_html}{signout_all}<p><a href=\"/logout\">Sign out</a></p></div><script src=\"/static/webauthn.js\" defer></script>",
             name = html_escape(user.name.as_deref().unwrap_or(&user.username)),
             uname = html_escape(&user.username),
             totp = if has_totp { "on" } else { "off" },
@@ -466,11 +467,12 @@ impl Provider {
         let token = random_token();
         if self
             .db
-            .insert_session(
+            .insert_session_from(
                 &token_hash(&token),
                 &user.id,
                 now,
                 now + self.lifetimes.session,
+                req.client_ip.as_deref(),
             )
             .is_err()
         {

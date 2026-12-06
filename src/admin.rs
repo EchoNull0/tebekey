@@ -181,11 +181,12 @@ impl Provider {
         let token = random_token();
         if self
             .db
-            .insert_session(
+            .insert_session_from(
                 &token_hash(&token),
                 &user.id,
                 now,
                 now + self.lifetimes.session,
+                req.client_ip.as_deref(),
             )
             .is_err()
         {
@@ -428,6 +429,54 @@ impl Provider {
                 )
             })
             .collect();
+        let now = self.now();
+        let session_rows: String = self
+            .db
+            .sessions_of(&u.id, now)
+            .unwrap_or_default()
+            .iter()
+            .map(|s| {
+                format!(
+                    "<li>Signed in {} from {}, valid until {} {}</li>",
+                    iso8601(s.auth_time),
+                    h(s.ip.as_deref().unwrap_or("an unknown address")),
+                    iso8601(s.expires),
+                    form(
+                        "/admin/users/session-revoke",
+                        csrf,
+                        &format!(
+                            "{id}<input type=\"hidden\" name=\"sid\" value=\"{}\">",
+                            h(&s.id)
+                        ),
+                        "End",
+                        true,
+                    )
+                )
+            })
+            .collect();
+        let app_rows: String = self
+            .db
+            .connected_apps(&u.id, now)
+            .unwrap_or_default()
+            .iter()
+            .map(|(family, client, expires)| {
+                format!(
+                    "<li>{} (renews until {}) {}</li>",
+                    h(client),
+                    iso8601(*expires),
+                    form(
+                        "/admin/users/app-revoke",
+                        csrf,
+                        &format!(
+                            "{id}<input type=\"hidden\" name=\"family\" value=\"{}\">",
+                            h(family)
+                        ),
+                        "Disconnect",
+                        true,
+                    )
+                )
+            })
+            .collect();
         let account = format!(
             "{}{}",
             if is_self {
@@ -469,7 +518,8 @@ impl Provider {
              <h2>Password</h2>{pw}\
              <h2>Second factor</h2><p>Authenticator app: <b>{totp_state}</b>. Passkeys: {npk}.</p>{totp_forms}<ul>{passkey_rows}</ul>\
              <h2>Groups</h2><ul>{member_rows}</ul>{add_group}\
-             <h2>Sessions</h2><p>Ends every web session and token of this user.</p>{revoke}\
+             <h2>Sessions</h2><ul>{session_rows}</ul><h2>Connected applications</h2><ul>{app_rows}</ul>\
+             <p>Ends every web session and token of this user.</p>{revoke}\
              <h2>Account</h2>{account}",
             sub = h(&u.id),
             state = if u.disabled {
@@ -1018,6 +1068,30 @@ impl Provider {
                 }
                 Err(_) => bad(back_users, "No such user."),
             },
+            "/users/session-revoke" => {
+                let Some(user) = db.user_by_name(&u).ok().flatten() else {
+                    return bad(back_users, "No such user.");
+                };
+                match db.delete_session_of(&user.id, get(f, "sid")) {
+                    Ok(true) => {
+                        log("admin.user.session_ended", &format!("user={u}"));
+                        ok(user_page(&u), "Session ended.")
+                    }
+                    _ => bad(user_page(&u), "That session is already gone."),
+                }
+            }
+            "/users/app-revoke" => {
+                let Some(user) = db.user_by_name(&u).ok().flatten() else {
+                    return bad(back_users, "No such user.");
+                };
+                match db.revoke_family_of(&user.id, get(f, "family")) {
+                    Ok(true) => {
+                        log("admin.user.app_disconnected", &format!("user={u}"));
+                        ok(user_page(&u), "Application disconnected.")
+                    }
+                    _ => bad(user_page(&u), "Already disconnected."),
+                }
+            }
             "/users/totp-on" => {
                 let mut secret = random_bytes::<20>();
                 while secret.starts_with(crate::vault::MARKER) {
