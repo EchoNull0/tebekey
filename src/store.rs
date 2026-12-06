@@ -47,6 +47,8 @@ const MIGRATIONS: &[&str] = &[
      CREATE TABLE webauthn_challenges (challenge TEXT PRIMARY KEY, user_id TEXT, kind TEXT NOT NULL, expires INTEGER NOT NULL);",
 ];
 
+pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+
 pub struct Db {
     conn: Mutex<Connection>,
 }

@@ -29,6 +29,7 @@ out = run(["client", "add", "web", "--redirect", CB, "--post-logout", "http://12
 secret = re.search(r"client_secret: (\S+)", out).group(1)
 run(["client", "add", "spa", "--redirect", CB, "--public"])
 run(["user", "add", "carol"], "carol password 1\n")
+run(["user", "add", "dave"], "dave password 1\n")
 totp_out = run(["user", "totp", "enable", "carol"])
 totp_secret = re.search(r"secret: (\S+)", totp_out).group(1)
 totp_uri = re.search(r"uri:\s+(\S+)", totp_out).group(1)
@@ -282,6 +283,63 @@ try:
     c.unbind()
     c = Connection(srv, "uid=carol,ou=users,dc=example,dc=com", "carol password 1")
     check("LDAP bind with password only is refused", not c.bind())
+
+    # --- passkeys with an independent virtual authenticator (cbor2 + cryptography) ---
+    import cbor2, json, os as _os
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives import hashes as H
+    ORIGIN = ISS
+    RPID = "127.0.0.1"
+    def b64u(b): return base64.urlsafe_b64encode(b).decode().rstrip("=")
+    def unb64u(s): return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+    class VirtualAuthenticator:
+        def __init__(self):
+            self.key = ec.generate_private_key(ec.SECP256R1())
+            self.cred_id = _os.urandom(32); self.counter = 0
+        def cose(self):
+            n = self.key.public_key().public_numbers()
+            return cbor2.dumps({1: 2, 3: -7, -1: 1, -2: n.x.to_bytes(32, "big"), -3: n.y.to_bytes(32, "big")})
+        def create(self, challenge):
+            cd = json.dumps({"type": "webauthn.create", "challenge": challenge, "origin": ORIGIN, "crossOrigin": False}).encode()
+            ad = hashlib.sha256(RPID.encode()).digest() + bytes([0x45]) + (0).to_bytes(4, "big") + b"\0" * 16 + len(self.cred_id).to_bytes(2, "big") + self.cred_id + self.cose()
+            return cd, cbor2.dumps({"fmt": "none", "attStmt": {}, "authData": ad})
+        def get(self, challenge, user_handle):
+            self.counter += 1
+            cd = json.dumps({"type": "webauthn.get", "challenge": challenge, "origin": ORIGIN, "crossOrigin": False}).encode()
+            ad = hashlib.sha256(RPID.encode()).digest() + bytes([0x05]) + self.counter.to_bytes(4, "big")
+            sig = self.key.sign(ad + hashlib.sha256(cd).digest(), ec.ECDSA(H.SHA256()))
+            return {"id": b64u(self.cred_id), "type": "public-key", "response": {
+                "clientDataJSON": b64u(cd), "authenticatorData": b64u(ad), "signature": b64u(sig), "userHandle": b64u(user_handle)}}
+    va = VirtualAuthenticator()
+    web = requests.Session()
+    page = web.get(f"{ISS}/account", allow_redirects=False)
+    csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
+    r = web.post(f"{ISS}/account", data={"csrf": csrf, "username": "dave", "password": "dave password 1"}, allow_redirects=False)
+    check("account login with password", r.status_code == 303 and "wk_session" in web.cookies)
+    acct = web.get(f"{ISS}/account")
+    acsrf = re.search(r'data-csrf="([^"]+)"', acct.text).group(1)
+    check("account page served with a strict CSP (script-src 'self')", [d.strip() for d in acct.headers["content-security-policy"].split(";") if d.strip().startswith("script-src")] == ["script-src 'self'"])
+    check("webauthn.js is served", "navigator.credentials" in web.get(f"{ISS}/static/webauthn.js").text)
+    jh = {"content-type": "application/json"}
+    wrong = web.post(f"{ISS}/account/passkey/begin", json={"csrf": acsrf, "password": "nope"}, headers=jh)
+    check("adding a passkey needs the current password", wrong.status_code == 403)
+    opts = web.post(f"{ISS}/account/passkey/begin", json={"csrf": acsrf, "password": "dave password 1"}, headers=jh).json()["publicKey"]
+    check("creation options: ES256, attestation none, UV required", opts["pubKeyCredParams"][0]["alg"] == -7 and opts["attestation"] == "none" and opts["authenticatorSelection"]["userVerification"] == "required" and opts["rp"]["id"] == RPID)
+    cd, att = va.create(opts["challenge"])
+    fin = web.post(f"{ISS}/account/passkey/finish", json={"csrf": acsrf, "name": "virtual", "credential": {"id": b64u(va.cred_id), "type": "public-key", "response": {"clientDataJSON": b64u(cd), "attestationObject": b64u(att)}}}, headers=jh)
+    check("passkey registration accepted", fin.status_code == 200 and fin.json().get("ok"))
+    user_handle = unb64u(opts["user"]["id"])
+    anon = requests.Session()
+    page = anon.get(f"{ISS}/account", allow_redirects=False)
+    csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
+    ch = anon.post(f"{ISS}/webauthn/login/begin").json()["publicKey"]["challenge"]
+    assertion = va.get(ch, user_handle)
+    r = anon.post(f"{ISS}/account", data={"csrf": csrf, "passkey": json.dumps(assertion)}, allow_redirects=False)
+    check("passkey sign-in (usernameless) gives a session", r.status_code == 303 and "wk_session" in anon.cookies)
+    page = requests.Session().get(f"{ISS}/account")
+    csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
+    r = requests.post(f"{ISS}/account", data={"csrf": csrf, "passkey": json.dumps(assertion)}, cookies={"wk_csrf": csrf}, allow_redirects=False)
+    check("replaying the same assertion is refused", r.status_code == 200 and "not accepted" in r.text)
 finally:
     server.terminate()
     try:
