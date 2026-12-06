@@ -23,6 +23,10 @@ pub const KEY_PUBLISH_DELAY: i64 = 600;
 pub const MFA_TTL: i64 = 300;
 const LOGIN_WINDOW: i64 = 300;
 const LOGIN_MAX_FAILURES: u32 = 10;
+/// Failed passwords from one address in one window. Higher than the
+/// per-account limit so a shared address (an office) is not locked by a
+/// few typos, low enough to stop password spraying across accounts.
+pub const IP_MAX_FAILURES: u32 = 50;
 
 pub struct Request {
     pub method: String,
@@ -32,6 +36,9 @@ pub struct Request {
     pub authorization: Option<String>,
     pub content_type: Option<String>,
     pub body: String,
+    /// The client's address as a rate-limit key (IPv6 reduced to its /64),
+    /// when the transport knows it.
+    pub client_ip: Option<String>,
 }
 
 pub struct Response {
@@ -116,6 +123,8 @@ pub struct Provider {
     keys: RwLock<Vec<(i64, SigningKeyPair)>>, // newest first
     offset: AtomicI64,
     failures: Mutex<HashMap<String, (i64, u32)>>,
+    /// Peers whose `X-Forwarded-For` is believed (reverse proxies).
+    pub trusted_proxies: Vec<std::net::IpAddr>,
 }
 
 impl Provider {
@@ -133,6 +142,7 @@ impl Provider {
             keys: RwLock::new(vec![]),
             offset: AtomicI64::new(0),
             failures: Mutex::new(HashMap::new()),
+            trusted_proxies: Vec::new(),
         };
         p.reload_keys()?;
         Ok(p)
@@ -407,7 +417,7 @@ impl Provider {
             login_page(&req.query, &client, &new_csrf, Some(msg))
                 .with_header("set-cookie", self.cookie("wk_csrf", &new_csrf, 600))
         };
-        let user = match self.process_login(&|n| field(n).to_string()) {
+        let user = match self.process_login(&|n| field(n).to_string(), req.client_ip.as_deref()) {
             LoginStep::Done(u) => u,
             LoginStep::Retry(m) => return retry(&m),
             LoginStep::NeedCode { token, msg } => {
@@ -445,7 +455,11 @@ impl Provider {
 
     /// One step of the web login form: password, or (after a password for an
     /// account with a second factor) the code.
-    pub(crate) fn process_login(&self, field: &dyn Fn(&str) -> String) -> LoginStep {
+    pub(crate) fn process_login(
+        &self,
+        field: &dyn Fn(&str) -> String,
+        ip: Option<&str>,
+    ) -> LoginStep {
         let now = self.now();
         let passkey = field("passkey");
         if !passkey.is_empty() {
@@ -456,7 +470,7 @@ impl Provider {
         }
         let mfa_token = field("mfa_token");
         if mfa_token.is_empty() {
-            return match self.authenticate(&field("username"), &field("password")) {
+            return match self.authenticate_from(&field("username"), &field("password"), ip) {
                 Ok(u) => LoginStep::Done(u),
                 Err(AuthFailure::Locked) => {
                     LoginStep::Retry("Too many failed attempts. Try again in a few minutes.".into())
@@ -525,6 +539,15 @@ impl Provider {
         username: &str,
         secret: &str,
     ) -> Result<crate::store::User, AuthFailure> {
+        self.authenticate_combined_from(username, secret, None)
+    }
+
+    pub fn authenticate_combined_from(
+        &self,
+        username: &str,
+        secret: &str,
+        ip: Option<&str>,
+    ) -> Result<crate::store::User, AuthFailure> {
         let uname = username.to_lowercase();
         let has_totp = self
             .db
@@ -533,7 +556,7 @@ impl Provider {
             .flatten()
             .is_some_and(|u| self.db.totp_secret(&u.id).ok().flatten().is_some());
         if !has_totp {
-            return match self.authenticate(username, secret) {
+            return match self.authenticate_from(username, secret, ip) {
                 Err(AuthFailure::NeedsCode(_)) => Err(AuthFailure::Invalid),
                 other => other,
             };
@@ -544,7 +567,7 @@ impl Provider {
         } else {
             (secret, "")
         };
-        match self.authenticate(username, password) {
+        match self.authenticate_from(username, password, ip) {
             Err(AuthFailure::NeedsCode(u)) => {
                 if self.verify_second_factor(&u, code) {
                     Ok(*u)
@@ -564,7 +587,26 @@ impl Provider {
         username: &str,
         password: &str,
     ) -> Result<crate::store::User, AuthFailure> {
+        self.authenticate_from(username, password, None)
+    }
+
+    /// Like `authenticate`, and also counts failures per client address:
+    /// the per-account lockout alone does not stop one address from trying
+    /// one password against many accounts, and lets it lock accounts out.
+    pub fn authenticate_from(
+        &self,
+        username: &str,
+        password: &str,
+        ip: Option<&str>,
+    ) -> Result<crate::store::User, AuthFailure> {
         let now = self.now();
+        let ip_key = ip.map(|i| format!("ip:{i}"));
+        if let Some(k) = &ip_key
+            && self.limit_reached(k, now, IP_MAX_FAILURES)
+        {
+            self.audit("login.ip_limited", "-", k);
+            return Err(AuthFailure::Locked);
+        }
         let username = username.to_lowercase(); // user names are stored lower-case
         let username = username.as_str();
         if self.locked_out(username, now) {
@@ -584,8 +626,15 @@ impl Provider {
                 Ok(u)
             }
             _ => {
-                self.audit("login.failed", username, "password");
+                self.audit(
+                    "login.failed",
+                    username,
+                    &format!("password ip={}", ip.unwrap_or("-")),
+                );
                 self.record_failure(username, now);
+                if let Some(k) = &ip_key {
+                    self.record_failure(k, now);
+                }
                 Err(AuthFailure::Invalid)
             }
         }
@@ -621,11 +670,15 @@ impl Provider {
     }
 
     pub(crate) fn locked_out(&self, username: &str, now: i64) -> bool {
+        self.limit_reached(username, now, LOGIN_MAX_FAILURES)
+    }
+
+    fn limit_reached(&self, key: &str, now: i64, limit: u32) -> bool {
         let mut f = self.failures.lock().unwrap_or_else(|p| p.into_inner());
-        match f.get(username) {
-            Some((start, n)) if now - start < LOGIN_WINDOW => *n >= LOGIN_MAX_FAILURES,
+        match f.get(key) {
+            Some((start, n)) if now - start < LOGIN_WINDOW => *n >= limit,
             Some(_) => {
-                f.remove(username);
+                f.remove(key);
                 false
             }
             None => false,

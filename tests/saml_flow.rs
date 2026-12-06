@@ -65,6 +65,7 @@ fn deflate_b64(xml: &str) -> String {
 
 fn get(path: &str, query: &str, cookie: Option<&str>) -> Request {
     Request {
+        client_ip: None,
         method: "GET".into(),
         path: path.into(),
         query: query.into(),
@@ -77,6 +78,7 @@ fn get(path: &str, query: &str, cookie: Option<&str>) -> Request {
 
 fn post(path: &str, cookie: Option<&str>, body: &str) -> Request {
     Request {
+        client_ip: None,
         method: "POST".into(),
         path: path.into(),
         query: String::new(),

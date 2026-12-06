@@ -160,6 +160,7 @@ impl Authenticator {
 
 fn req(method: &str, path: &str, cookie: Option<&str>, body: &str) -> Request {
     Request {
+        client_ip: None,
         method: method.into(),
         path: path.into(),
         query: String::new(),
@@ -607,6 +608,7 @@ fn passkey_login_through_oidc_authorize() {
         percent_encode("https://app.example.test/cb")
     );
     let page = p.handle(&Request {
+        client_ip: None,
         method: "GET".into(),
         path: "/authorize".into(),
         query: q.clone(),
@@ -625,6 +627,7 @@ fn passkey_login_through_oidc_authorize() {
     );
     let csrf = attr_of(&html, "name=\"csrf\" value");
     let r = p.handle(&Request {
+        client_ip: None,
         method: "POST".into(),
         path: "/authorize".into(),
         query: q,

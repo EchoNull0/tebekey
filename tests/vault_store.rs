@@ -96,6 +96,7 @@ fn existing_plain_data_can_be_encrypted_in_place() {
     let jwks_before = {
         let p = Provider::new(Db::open(&path).unwrap(), "https://id.example.test").unwrap();
         let r = p.handle(&tebekey::oidc::Request {
+            client_ip: None,
             method: "GET".into(),
             path: "/jwks.json".into(),
             query: String::new(),
@@ -121,6 +122,7 @@ fn existing_plain_data_can_be_encrypted_in_place() {
     )
     .unwrap();
     let r = p.handle(&tebekey::oidc::Request {
+        client_ip: None,
         method: "GET".into(),
         path: "/jwks.json".into(),
         query: String::new(),

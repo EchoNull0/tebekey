@@ -7,7 +7,7 @@ use tebekey::util::*;
 use tebekey::{auth, server};
 
 const USAGE: &str = "usage:
-  tebekey serve --issuer URL [--data DIR] [--listen ADDR] [--ldap-listen ADDR --ldap-base DN [--ldap-readers GROUP]]
+  tebekey serve --issuer URL [--data DIR] [--listen ADDR] [--trusted-proxies IP,IP] [--ldap-listen ADDR --ldap-base DN [--ldap-readers GROUP]]
   tebekey user add USERNAME [--email E] [--name N]    (password is read from stdin)
   tebekey user passwd USERNAME      (new password from stdin; ends the user's sessions and tokens)
   tebekey user disable|enable USERNAME
@@ -132,7 +132,18 @@ fn main() {
                 .get("issuer")
                 .unwrap_or_else(|| die("--issuer is required (the public URL clients use)"));
             let db = open_db(&o);
-            let provider = Arc::new(Provider::new(db, issuer).unwrap_or_else(|e| die(&e)));
+            let mut provider = Provider::new(db, issuer).unwrap_or_else(|e| die(&e));
+            if let Some(list) = o.get("trusted-proxies") {
+                provider.trusted_proxies = list
+                    .split(',')
+                    .map(|s| {
+                        s.trim().parse().unwrap_or_else(|_| {
+                            die(&format!("--trusted-proxies: {s:?} is not an IP address"))
+                        })
+                    })
+                    .collect();
+            }
+            let provider = Arc::new(provider);
             #[cfg(feature = "saml")]
             if !provider.db.list_sps().unwrap_or_default().is_empty() {
                 provider.ensure_saml_identity().unwrap_or_else(|e| die(&e));

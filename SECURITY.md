@@ -10,7 +10,7 @@ vulnerability, write to company@tebek.net.
 * Refresh-token theft (rotation; presenting a used token revokes the family).
 * Login CSRF and open redirects (CSRF token on every form, redirects only to
   registered URIs, errors before validation are shown, never redirected).
-* Brute force (per-user lockout shared by web, LDAP and SAML logins; wrong
+* Brute force (per-user and per-address lockout shared by web, LDAP and SAML logins; wrong
   second-factor codes count too; five tries per pending code step).
 * Username enumeration by timing (unknown users cost the same argon2 run).
 * XML attacks on SAML input (DTD/entity refusal, size and node limits, inflate
@@ -32,9 +32,17 @@ vulnerability, write to company@tebek.net.
 2. **No TLS in the process.** Use a reverse proxy for HTTPS (cookies are marked
    `Secure` when the issuer URL is https). LDAP is plain TCP: bind it to
    loopback or a trusted network, never the internet.
-3. **No per-IP rate limiting, no client IP in the audit log.** Lockout is per
-   user name, so an attacker can lock a known user out, and password spraying
-   across many names is not slowed. Put a rate limiter in front.
+3. **Rate limiting is simple.** Wrong passwords are counted per user name (10
+   per 5 minutes) and per client address (50 per 5 minutes, IPv6 grouped by
+   /64); the address count is not reset by a successful sign-in. The address
+   is the TCP peer. Behind a reverse proxy pass `--trusted-proxies IP,...`
+   (the proxy's address) and the rightmost untrusted `X-Forwarded-For` entry
+   is used; without it the header is ignored, and then every client looks
+   like the proxy, so do not run behind a proxy without it. The per-user
+   lockout still lets an attacker lock a known user out from many addresses.
+   Only password failures are counted per address, not token-endpoint client
+   secrets or passkey attempts. Failed logins log `ip=` in the audit line;
+   other audit events do not.
 4. **Single administrator model.** Administration is the local CLI on the data
    directory; there is no web admin and no role system.
 5. **Passkeys:** ES256 only, attestation `none` only, no attestation or

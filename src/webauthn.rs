@@ -393,7 +393,7 @@ impl Provider {
             return error_page("The form expired. Go back and try again.");
         }
         let new_csrf = random_token();
-        let user = match self.process_login(&field) {
+        let user = match self.process_login(&field, req.client_ip.as_deref()) {
             LoginStep::Done(u) => u,
             LoginStep::Retry(m) => {
                 return login_form("/account", &[], "your account", &new_csrf, Some(&m))

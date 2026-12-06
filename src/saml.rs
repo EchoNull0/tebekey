@@ -282,7 +282,10 @@ impl Provider {
                 login_form("/saml/sso", &hidden, &sp.name, &new_csrf, Some(msg))
                     .with_header("set-cookie", self.cookie("wk_csrf", &new_csrf, 600))
             };
-            let user = match self.process_login(&|n| get(&form, n).unwrap_or_default()) {
+            let user = match self.process_login(
+                &|n| get(&form, n).unwrap_or_default(),
+                req.client_ip.as_deref(),
+            ) {
                 LoginStep::Done(u) => u,
                 LoginStep::Retry(m) => return retry(&m),
                 LoginStep::NeedCode { token, msg } => {

@@ -23,6 +23,7 @@ jobs:
         run: |
           python -m pip install requests authlib pyjwt ldap3 lxml cryptography signxml pyotp cbor2
           python tools/interop.py target/release/tebekey "$RUNNER_TEMP/interop"
+          python tools/ip-limit-test.py target/release/tebekey "$RUNNER_TEMP/ip-limit"
   browser:
     runs-on: ubuntu-latest
     steps:

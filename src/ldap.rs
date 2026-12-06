@@ -496,6 +496,7 @@ pub struct Session {
     provider: Arc<Provider>,
     dir: Arc<Directory>,
     bound: Option<User>,
+    peer: Option<String>,
 }
 
 pub enum Outcome {
@@ -525,7 +526,14 @@ impl Session {
             provider,
             dir,
             bound: None,
+            peer: None,
         }
+    }
+
+    /// The rate-limit key of the connection's client address.
+    pub fn with_peer(mut self, key: String) -> Session {
+        self.peer = Some(key);
+        self
     }
 
     /// Handles one complete message (a SEQUENCE).
@@ -651,15 +659,18 @@ impl Session {
                         return Ok(result(0x61, INVALID_DN_SYNTAX, "invalid DN syntax"));
                     }
                     // run the same work as for a real user so timing does not tell
-                    let _ = self
-                        .provider
-                        .authenticate("\u{0}unknown", &String::from_utf8_lossy(password));
+                    let _ = self.provider.authenticate_from(
+                        "\u{0}unknown",
+                        &String::from_utf8_lossy(password),
+                        self.peer.as_deref(),
+                    );
                     return Ok(result(0x61, INVALID_CREDENTIALS, "invalid credentials"));
                 };
-                match self
-                    .provider
-                    .authenticate_combined(&username, &String::from_utf8_lossy(password))
-                {
+                match self.provider.authenticate_combined_from(
+                    &username,
+                    &String::from_utf8_lossy(password),
+                    self.peer.as_deref(),
+                ) {
                     Ok(u) => {
                         self.bound = Some(u);
                         Ok(result(0x61, SUCCESS, ""))
@@ -833,7 +844,7 @@ pub async fn serve(listener: TcpListener, provider: Arc<Provider>, dir: Arc<Dire
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut shutdown = Box::pin(tokio::signal::ctrl_c());
     loop {
-        let (stream, _) = tokio::select! {
+        let (stream, peer) = tokio::select! {
             r = listener.accept() => match r { Ok(x) => x, Err(_) => continue },
             _ = &mut shutdown => return,
         };
@@ -842,7 +853,11 @@ pub async fn serve(listener: TcpListener, provider: Arc<Provider>, dir: Arc<Dire
         };
         let (provider, dir) = (provider.clone(), dir.clone());
         tokio::spawn(async move {
-            connection(stream, Session::new(provider, dir)).await;
+            connection(
+                stream,
+                Session::new(provider, dir).with_peer(crate::server::rate_key(peer.ip())),
+            )
+            .await;
             drop(permit);
         });
     }
