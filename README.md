@@ -1,6 +1,6 @@
 # Tebekey
 
-A small, self-hosted identity provider: **OpenID Connect, SAML 2.0 and LDAP**
+A small, self-hosted identity provider and single sign-on (SSO) server: **OpenID Connect, SAML 2.0 and LDAP**
 from one binary, one SQLite file and no configuration beyond a data directory.
 
 > **Status: early development, not released.** Everything below is covered by
